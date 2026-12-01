@@ -220,6 +220,8 @@ Compat.ACT_NAMES = {
   ["C_PartyInfo.ConfirmInviteUnit"] = true, ["C_PartyInfo.RequestInviteFromUnit"] = true,
   ["C_FriendList.AddFriend"] = true, ["C_FriendList.RemoveFriend"] = true, ["C_FriendList.AddIgnore"] = true,
   ["C_FriendList.DelIgnore"] = true,
+  ["C_PartyInfo.ConvertToRaid"] = true, ["SetRaidSubgroup"] = true,
+  ["SwapRaidSubgroup"] = true, ["GiveMasterLoot"] = true,
 }
 
 -- A module's own allow list, built from its apis. It never touches `listed`, so it widens neither the hub's call()
@@ -375,6 +377,14 @@ end
 
 function Compat.IsInGuild()
   return plain(call("IsInGuild")) == true
+end
+
+-- Annals' saved data (the global AnnalsDB) when it is a table, else nil. Read only: the hub never writes it
+-- (issue #145's do-not-invite import and #144's history seed read it; d161).
+function Compat.AnnalsDB()
+  local v = resolve("AnnalsDB")
+  if type(v) == "table" then return v end
+  return nil
 end
 
 -- guild name, guild realm (nil when it is the player's own realm)

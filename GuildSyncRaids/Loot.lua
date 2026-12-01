@@ -4,7 +4,7 @@ if not ns.M then return end
 -- The loot record store (ticket 59): GuildSyncRaidsDB.loot = { next, list } (LOOT-FORMAT.md), read only through
 -- store(), which never creates it, repairs it and prunes it once per session on its first read (or at login through
 -- ns.LootLogin, which Raids.lua does not call yet); the first Record creates it. Also
--- ns.Loot (Record, Add, Change, State, LastCouncil), ns.LootList, ns.LootLogin and /gsraids loot. Nothing is sent; in
+-- ns.Loot (Record, Add, Import, Change, State, LastCouncil), ns.LootList, ns.LootLogin and /gsraids loot. Nothing is sent; in
 -- /gsync demo nothing is written. The rules are LootRules.lua, looked up at call time.
 -- The listener (CHAT_MSG_LOOT through ns.OnChat, ENCOUNTER_LOOT_RECEIVED through ns.OnEncounterLoot) makes
 -- seen-only records in a party or raid instance while ns.LootListening() is true; every record goes through R.Merge.
@@ -81,6 +81,7 @@ end
 function ns.LootList() return store().list end
 
 local registerListener -- defined with the listener below
+local readWaiting      -- defined with the game's loot history below
 
 -- Runs the session's prune now (meant for Raids.lua's onLogin); an absent loot stays absent. Prune always answers a
 -- whole { next, list }, so no repair is needed after it.
@@ -162,7 +163,21 @@ function Loot.Add(t)
   return merge(ns.LootRules.Add(t, me, now(), ns.DB().pulls))
 end
 
--- After a Change of who the record joins its partner (R.Rejoin); the removed row's id then answers nil, "id".
+-- A row of an officers' shared night made an own told record (LootShare.lua): never party and never hung on a pull
+-- (the row brings its enc and boss), answered as Record answers. A ref an own record holds answers that record's id
+-- and changes nothing.
+function Loot.Import(t)
+  if demo() then return nil, "demo" end
+  if type(t) == "table" and t.ref ~= nil then
+    for _, r in ipairs(store().list) do
+      if type(r) == "table" and r.ref == t.ref then return r.id end
+    end
+  end
+  return merge(ns.LootRules.Make(t, now()))
+end
+
+-- A change stamps ed (the server time of the change). After a Change of who the record joins its partner
+-- (R.Rejoin); the removed row's id then answers nil, "id".
 function Loot.Change(id, t)
   if demo() then return nil, "demo" end
   local rec = find(id)
@@ -171,6 +186,7 @@ function Loot.Change(id, t)
   local me = ns.MyKey()
   local R = ns.LootRules
   local good, why = R.Edit(rec, t, me, ns.DB().pulls)
+  if good then rec.ed = now() end
   if good and type(t) == "table" and t.who ~= nil then R.Rejoin(store().list, rec, wasSeen, key) end
   return good, why
 end
@@ -234,12 +250,17 @@ local function listenerInRaid()
   return not (type(n) == "number" and n <= 5)
 end
 
--- A sighting s through R.Sighting and R.Merge, counted made or skipped.
-local function sight(s)
+-- A sighting s through R.Sighting and R.Merge: Merge's id and kind, or nil.
+local function merged(s)
   local R = ns.LootRules
   local rec = R.Sighting(s, s.at, ns.DB().pulls, listenerInRaid())
-  local id
-  if rec then id = R.Merge(writable(), rec, key) end
+  if not rec then return nil end
+  return R.Merge(writable(), rec, key)
+end
+
+-- A listener's sighting, counted made or skipped.
+local function sight(s)
+  local id = merged(s)
   if id then heard.made = heard.made + 1 else heard.skipped = heard.skipped + 1 end
 end
 
@@ -248,6 +269,7 @@ local function skip() heard.skipped = heard.skipped + 1 end
 -- One plain CHAT_MSG_LOOT line. The event's name argument is never the winner: the line's text is.
 local function onLine(text, _, guid)
   local R = ns.LootRules
+  M.Safe(readWaiting) -- history drops that waited for a restriction to end (nothing waits with the switch off)
   if not ns.LootListening() then return skip() end
   local link, who, count = R.ParseLine(text, patterns())
   if not link or not inGroupInstance() or demo() then return skip() end
@@ -277,6 +299,7 @@ registerListener()
 -- link for the suffix and colour only, arg 5 the receiver. A secret or missing encounter id, item or name counts
 -- hidden.
 function ns.OnEncounterLoot(_, ...)
+  M.Safe(readWaiting) -- as in onLine
   if not ns.LootListening() or demo() or not inGroupInstance() then return end
   local enc, item, link, count, name = Plain((select(1, ...))), Plain((select(2, ...))), Plain((select(3, ...))),
     Plain((select(4, ...))), Plain((select(5, ...)))
@@ -299,12 +322,138 @@ function ns.OnEncounterLoot(_, ...)
     at = now(), seen = "enc", enc = enc })
 end
 
-local function say(text) ns.Say("Raids: " .. text) end
-local USAGE = "/gsraids loot [last <1-50>] lists the saved loot; /gsraids loot test <item link or id> records a test award; /gsraids loot listen on|off turns the loot listener on or off"
+-- ---------- the game's loot history (stage s5; off until the switch is on) ----------
+-- LOOT_HISTORY_UPDATE_DROP (encounterID, lootListKey) names one drop of the game's own loot history. The drop is read
+-- with C_LootHistory.GetSortedInfoForDrop, out of a fight only: a drop named in a fight waits (at most HISTWAIT of
+-- them) and is read when the fight ends, at the next drop event or at /gsraids loot. Every value read goes through
+-- Plain; a hidden one makes nothing. A drop with a winner, or one everyone passed, becomes a sighting with
+-- seen = "hist" (LootRules.Merge); a drop still being rolled makes nothing and is read again at its next event.
 
--- /gsraids loot: "" or last [n] lists the saved records (never the demo's), names escaped, then the counters and the
--- listener's counts; test <link|id> records a test award to the player through ns.Loot.Record; listen on|off saves
--- loot.listen.
+local HISTWAIT = 100
+local histCount = { events = 0, read = 0, made = 0, completed = 0, hidden = 0 } -- memory only
+local waiting, waitingAt = {}, {}                  -- the drops' keys in event order, and key -> { enc, key, at }
+
+-- loot.history when it is a boolean, else LootRules.HISTORY. Never creates loot.
+function ns.LootHistoryOn()
+  local db = ns.DB()
+  local loot = db.loot
+  if type(loot) == "table" and type(loot.history) == "boolean" then return loot.history end
+  return ns.LootRules.HISTORY == true
+end
+
+-- True while the game may hide what the history holds: in combat, under the Encounter restriction, or in the chat
+-- lockdown. A missing function or kind counts as open: every value is read through Plain all the same.
+local function restricted()
+  local combat = call("InCombatLockdown")
+  if combat == true then return true end
+  local kind
+  if type(Enum) == "table" and type(Enum.AddOnRestrictionType) == "table" then
+    kind = Enum.AddOnRestrictionType.Encounter
+  end
+  if kind ~= nil then
+    local active = call("C_RestrictedActions.IsAddOnRestrictionActive", kind)
+    if active == true then return true end
+  end
+  local lockdown = call("C_ChatInfo.InChatMessagingLockdown")
+  return lockdown == true
+end
+
+-- One waiting drop p = { enc, key, hist, at }, read and merged.
+local function readDrop(p)
+  local R = ns.LootRules
+  local info = call("C_LootHistory.GetSortedInfoForDrop", p.enc, p.key)
+  if type(info) ~= "table" then
+    histCount.hidden = histCount.hidden + 1
+    return
+  end
+  local d = { allPassed = Plain(info.allPassed) }
+  local w = Plain(info.winner)
+  if w ~= nil then
+    d.winner = type(w) == "table" and { name = Plain(w.playerName), guid = Plain(w.playerGUID),
+      state = Plain(w.state), roll = Plain(w.roll), isSelf = Plain(w.isSelf) } or false
+  end
+  local kind, how, roll = R.HistoryRead(d)
+  if kind == "open" then return end
+  local link = Plain(info.itemHyperlink)
+  local Items = ns.Items
+  local item, suffix
+  if type(link) == "string" and type(Items) == "table" and type(Items.Id) == "function" then
+    item, suffix = Items.Id(link)
+  end
+  if kind == "hidden" or not item then
+    histCount.hidden = histCount.hidden + 1
+    return
+  end
+  histCount.read = histCount.read + 1
+  local q = R.LinkQuality(link)
+  if q == nil then q = qualityOf(item) end
+  if not R.Worth(store().list, item, suffix, q, p.at) then return end
+  local who, g
+  if kind == "won" then
+    local guid = d.winner.guid
+    who, g = R.Receiver(ns.DB().pulls, type(guid) == "string" and guid or nil, d.winner.name, d.winner.isSelf == true,
+      myName())
+    if not who then return end
+  end
+  local id, what = merged({ item = item, suffix = suffix, q = q, who = who, guid = g, at = p.at, seen = "hist",
+    enc = p.enc, hist = p.hist, how = how, roll = roll })
+  if not id or what == "known" then return end
+  if what == "new" then histCount.made = histCount.made + 1 else histCount.completed = histCount.completed + 1 end
+end
+
+-- Reads every waiting drop, unless the switch is off or this is demo (the wait is dropped) or the game is restricted
+-- (the wait stays). Called when a fight ends, at every drop event, at every loot chat line and encounter loot event
+-- (a restriction can outlast the fight), and at /gsraids loot.
+function readWaiting()
+  if #waiting == 0 then return end
+  if not ns.LootHistoryOn() or demo() then
+    waiting, waitingAt = {}, {}
+    return
+  end
+  if restricted() then return end
+  local todo, at = waiting, waitingAt
+  waiting, waitingAt = {}, {}
+  for _, k in ipairs(todo) do M.Safe(readDrop, at[k]) end
+end
+if type(ns.AfterCombat) == "function" then ns.AfterCombat(readWaiting) end
+
+-- LOOT_HISTORY_UPDATE_DROP (encounterID, lootListKey). Counted even with the switch off; nothing else happens then.
+function ns.OnLootHistory(_, ...)
+  histCount.events = histCount.events + 1
+  if not ns.LootHistoryOn() or demo() or not inGroupInstance() then return end
+  local enc, k = Plain((select(1, ...))), Plain((select(2, ...)))
+  local hist = ns.LootRules.HistKey(enc, k)
+  if not hist then
+    histCount.hidden = histCount.hidden + 1
+    return
+  end
+  local p = waitingAt[hist]
+  if p then
+    p.at = now()
+  elseif #waiting < HISTWAIT then
+    waiting[#waiting + 1] = hist
+    waitingAt[hist] = { enc = enc, key = k, hist = hist, at = now() }
+  else
+    histCount.hidden = histCount.hidden + 1 -- the wait is full: this drop is not read
+  end
+  readWaiting()
+end
+
+-- The Options rows (Raids.lua settings) and the slash words: listen or history, a boolean, saved in loot like the slash words; nothing in
+-- demo, any other key or value writes nothing. true when saved, else nil.
+local LOOT_OPTIONS = { listen = true, history = true }
+function ns.SetLootOption(key, v)
+  if not LOOT_OPTIONS[key] or type(v) ~= "boolean" or demo() then return nil end
+  writable()[key] = v
+  return true
+end
+
+local function say(text) ns.Say("Raids: " .. text) end
+local USAGE = "/gsraids loot [last <1-50>] lists the saved loot; /gsraids loot test <item link or id> records a test award; /gsraids loot listen on|off turns the loot listener on or off; /gsraids loot history on|off turns reading the game's loot history on or off"
+
+-- /gsraids loot: "" or last [n] lists the saved records (never the demo's), names escaped, then the counters, the
+-- listener's counts and the history's; test <link|id> records a test award to the player through ns.Loot.Record;
+-- listen on|off saves loot.listen; history on|off saves loot.history.
 function ns.LootSlash(arg)
   local sub, rest = string.match(arg or "", "^%s*(%S*)%s*(.-)%s*$")
   sub = string.lower(sub or "")
@@ -312,6 +461,7 @@ function ns.LootSlash(arg)
     local n = 10
     if rest ~= "" then n = tonumber(rest) end
     if not n or n % 1 ~= 0 or n < 1 or n > 50 then return say(USAGE) end
+    M.Safe(readWaiting) -- drops of the game's history that waited for the end of a fight
     -- only the last n records are copied, named and escaped (oldest first, as ChatLines reads from the end)
     local saved, picked = store().list, {}
     for i = #saved, 1, -1 do
@@ -336,7 +486,9 @@ function ns.LootSlash(arg)
     local counts = type(ns.ChatCounts) == "function" and ns.ChatCounts() or nil
     local row = type(counts) == "table" and type(counts.loot) == "table" and counts.loot or {}
     say(ns.LootRules.Counters(store(), session) .. "; " .. ns.LootRules.ListenLine(ns.LootListening(), {
-      seen = row.seen, made = heard.made, hidden = (row.hidden or 0) + heard.hidden, skipped = heard.skipped }))
+      seen = row.seen, made = heard.made, hidden = (row.hidden or 0) + heard.hidden, skipped = heard.skipped })
+      .. "; " .. ns.LootRules.HistoryLine(ns.LootHistoryOn(), { events = histCount.events, read = histCount.read,
+        made = histCount.made, completed = histCount.completed, hidden = histCount.hidden, waiting = #waiting }))
   elseif sub == "test" then
     local id, suffix
     if ns.Items and type(ns.Items.Id) == "function" then id, suffix = ns.Items.Id(rest) end
@@ -347,8 +499,12 @@ function ns.LootSlash(arg)
     say("test award recorded (id " .. tostring(got) .. ")")
   elseif sub == "listen" and (rest == "on" or rest == "off") then
     if demo() then return say("loot listener not changed in demo") end
-    writable().listen = rest == "on"
+    ns.SetLootOption("listen", rest == "on")
     say("loot listener " .. rest)
+  elseif sub == "history" and (rest == "on" or rest == "off") then
+    if demo() then return say("loot history not changed in demo") end
+    ns.SetLootOption("history", rest == "on")
+    say("loot history " .. rest)
   else
     say(USAGE)
   end

@@ -17,4 +17,3 @@ AnnalsJourney.lua
 AnnalsRace.lua
 AnnalsLevelLog.lua
 AnnalsAchievements.lua
-AnnalsHealth.lua

@@ -103,6 +103,18 @@ end
 -- The Modules page's Guildmates counts in demo (d408; the approved mock's), each capped at the demo guild's count.
 DemoGuild.SUITE_HEARD = { guildsync = 24, people = 12, annals = 15, kos = 9, raids = 5, bank = 3, board = 0, crafting = 7, games = 6, expeditions = 4 }
 
+-- The officer blocks in demo (issue #143): Officer.Needs() and Officer.Roles() shapes, module titles only, no names.
+-- No row has `open` (nothing in demo acts), and one count is unknown, so the block shows every state.
+DemoGuild.NEEDS = {
+  { id = "kos", title = "Kill on Sight", count = 2, line = "2 marks to approve" },
+  { id = "bank", title = "Bank", count = 1, line = "1 request" },
+  { id = "raids", title = "Raids", count = nil, line = "Sign-ups not read yet" },
+}
+DemoGuild.ROLES = {
+  { id = "bank", title = "Bank", roles = { { label = "Banker", yes = true, why = "rank named Banker" } } },
+  { id = "kos", title = "Kill on Sight", roles = { { label = "Approve marks", yes = true, why = "an officer rank" } } },
+}
+
 -- The Guildmates tab's made-up adverts, keyed by key(name): members in GUID order, the first SUITE_HEARD.guildsync
 -- (capped) heard this week, each module on the first SUITE_HEARD[id] of them, so View.SuiteHeard over it gives
 -- SUITE_HEARD; of the rest, half heard weeks ago on an older version, half never heard. version (the running

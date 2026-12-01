@@ -1,5 +1,6 @@
 -- Annals AnnalsStore: the saved-data shape (plan D5) and every change to it: roster reads, the gone rule (D6),
--- level rises and own dings (D7), guild-log joins and departures, returners, pruning and the do-not-invite list.
+-- level rises and own dings (D7), guild-log joins and departures, returners and pruning. The saved dni table (the old
+-- do-not-invite list) is never read or written here: the hub imports it read only (#153).
 -- Pure Lua 5.1, no client calls: data and time are passed in. Members come in the Compat.GuildMembers shape, log
 -- entries in the Compat.GuildEvents shape (ages, oldest first).
 local _, ns = ...
@@ -13,7 +14,7 @@ function Store.Guild(db, guildName)
   db.guilds = db.guilds or {}
   local G = db.guilds[guildName]
   if not G then
-    G = { chars = {}, former = {}, dni = {} }
+    G = { chars = {}, former = {} }
     db.guilds[guildName] = G
   end
   G.actors = G.actors or {} -- with ranks (every read), the one G shape the demo shares (plan Task 8)
@@ -203,21 +204,6 @@ local function byKey(list)
   return out
 end
 
--- A typed do-not-invite entry learns its guid when exactly one current character has its name key. An entry for a
--- guid that already has its own entry merges into that one.
-local function bindDni(G)
-  local chars
-  for id, e in pairs(G.dni or {}) do
-    if not e.g then
-      chars = chars or byKey(G.chars)
-      local guid = chars[Rules.NameKey(e.n) or ""]
-      if guid then
-        if G.dni[guid] then G.dni[id] = nil else e.g = guid end
-      end
-    end
-  end
-end
-
 -- Upsert the listed members, count misses and do absence moves (counted full reads only), then note the read.
 -- A read is partial when total is 0 or above count; a nil total is unknown, not partial. The session's first read
 -- never counts a miss (D6).
@@ -295,7 +281,6 @@ function Store.ApplyRead(G, members, count, total, now, firstOfSession)
   end
   if not partial and not G.base then G.base = now end
   G.last, G.lastCount, G.lastTotal, G.lastPartial = now, count, total, partial
-  bindDni(G)
   return res
 end
 
@@ -479,42 +464,4 @@ function Store.MarkSeen(G, guid, ids)
     if ns.AnnalsFeats.Has(rec, id) and not (";" .. sn):find(";" .. id .. ";", 1, true) then sn = sn .. id .. ";" end
   end
   rec.sn = sn
-end
-
--- Do not invite --------------------------------------------------------------------------------------------------
-
--- Keyed by guid, or "n:" .. NameKey(name) for a typed name. The reason is cut to REASON_MAX characters. Adding by
--- guid replaces a typed entry for the same name that is unbound or bound to that guid (one person, one entry).
-function Store.DniAdd(G, name, guid, reason, now)
-  local k = Rules.NameKey(name)
-  if not k then return nil, "a name is needed" end
-  if type(reason) ~= "string" or not reason:find("%S") then return nil, "a reason is needed" end
-  local id = guid or ("n:" .. k)
-  G.dni = G.dni or {}
-  local typed = G.dni["n:" .. k]
-  if guid and typed and (typed.g == nil or typed.g == guid) then G.dni["n:" .. k] = nil end
-  G.dni[id] = { g = guid, n = name, why = reason:sub(1, Rules.REASON_MAX), at = now }
-  return id
-end
-
-function Store.DniRemove(G, id)
-  if G.dni then G.dni[id] = nil end
-end
-
--- Entries whose character is current: by guid, else by a NameKey exactly one current character has (unless that
--- guid has its own entry). Reads only: the binding is learned in ApplyRead. Sorted by id.
-function Store.DniHits(G)
-  local hits = {}
-  local chars = byKey(G.chars)
-  for id, e in pairs(G.dni or {}) do
-    local guid = e.g
-    if not guid then
-      guid = chars[Rules.NameKey(e.n) or ""]
-      if guid and G.dni[guid] then guid = nil end
-    end
-    local rec = guid and G.chars[guid]
-    if rec then hits[#hits + 1] = { id = id, guid = guid, name = rec.n, why = e.why } end
-  end
-  table.sort(hits, function(a, b) return a.id < b.id end)
-  return hits
 end

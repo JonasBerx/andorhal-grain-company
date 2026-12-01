@@ -1,5 +1,110 @@
 # Changelog
 
+## 0.21.0
+
+### Raids
+
+- Officers can share a raid night's loot with the other officers: "Share with officers" on the Loot tab.
+- Every officer then sees who got what, with the reasons, also for a raid they missed.
+- A correction is shared by pressing Share again; the newest share wins. Members see no change.
+- Officers can share a roster with the guild and delete it; everyone with this version gets it at the next sync.
+- Edit on a shared roster. If another officer saved it first, a line says so, with a button to share yours anyway or take theirs.
+- At most 12 rosters are shared at a time.
+- Every officer should update before the first roster is shared.
+- Roster seats are picked from the guild's level-60 members, not typed in. A seat that is not a level-60 guild member is kept and marked with a *.
+- The roster editor takes the full page: the groups on the left, the guild's level-60 members on the right with class chips, and counts per role and class.
+- Each seat has a role letter you click to change.
+- Drag names between seats, to the reserve, out of the roster, or in from the level-60 list. Or click a name, then a seat.
+- A name from the list dropped on a taken seat takes that seat.
+- Add sign-ups and Add my raid fill a roster in one click.
+- On a shared roster, Copy makes a new draft of it for next week.
+- Post to raid chat on a shared roster puts each group's names in your chat box, one line a click.
+- On tonight's raid the Tonight tab runs the night: a three-step strip, who to invite with Whisper and Invite, Sort groups and the Ready check.
+- All lists on the Tonight tab shows the full lists. The Sign-ups tab on tonight's raid is the sign-up list again.
+- Sort groups puts the raid into the linked roster's groups, one pass a click, and shows how many are in the wrong group. Leader or assistant, out of combat.
+- Invite asks for a raid as soon as the party cannot hold everyone wanted, and no longer says "converted" before the game has done it.
+- Players who decline, are in another group or are not found are marked on their row, and can be invited again at once.
+- Keyword invites, off by default (Options > Raids): for one raid night, a guild member on tonight's list who whispers the keyword gets an invite.
+- /gsraids keyword <word> sets the invite keyword. Keyword invites are not yet checked in the game.
+- The raid leader's Ready check lists only the raiders who are missing something, did not answer or could not be read, with a count line on top.
+- Wish lists are now shared with the guild: whoever runs the loot sees who wants a drop as soon as raiders are online, with no pasting.
+- Items you already have are marked for the loot runner too.
+- A raider still on 0.20.6 sees other raiders' lists, but must update for their own list to be seen.
+- My wish list shows whether your list was sent to the guild.
+- Main spec and off spec are a two-part switch on each item.
+- New in Options > Raids, off by default: item tooltips say how many wish lists want the item ("Wanted by 3").
+- When the loot log is full, drops told to you by another player's addon make room before your own awards do.
+- The loot log can read rolls from the game's own loot history. Off by default; turn it on with /gsraids loot history on.
+- Whoever runs the loot runs it from the raid's Loot tab: the open roll on top, To roll and Done beside it, the loot log one click away.
+- Start roll reaches raiders with the addon as a roll popup, and Assign tells them who got the item.
+- The roll popup names who runs the loot, says when the item is on your wish list, and shows the time left.
+- For a council item the loot runner sees who has it on a wish list, with a two-minute countdown and the council's names.
+- Council members get a read-only view with that wish-list table when a council item comes up.
+- The loot runner can paste tonight's reserve list (Reserve list); reserved items are settled among their reservers.
+- Raiders with the addon see their own reserves on the raid page, and /gsraids sr lists them.
+- Assign hands the item over (off by default, not yet checked in the game): the master looter's Assign also gives the item to the winner.
+- Officers write boss notes in the game: raids, bosses, a note per boss, and jobs with who holds them per team. Saving shares them with the guild.
+- When two officers change the same note, the later save wins; the other officer is told and keeps a draft.
+- Members on 0.20.6 see the notes; they need this release only to write.
+- The Notes tab shows the bosses on the left and the chosen boss on the right, holders in class colour and your own jobs outlined.
+- The raid leader or an assistant can call a boss (Call this boss). Raiders with the addon see it, and their job card opens when they hold a job on it.
+- The leader can change who holds a job for tonight only; raiders see tonight's holders after the next call, and a "tonight" mark on the Notes tab.
+- Members on 0.20.6 see the call but not tonight's holders; they need this release for those.
+- The leader or an assistant can put a boss's jobs into raid chat (To raid chat), one line a click, or whisper one raider their jobs.
+- With a roster linked to the raid, the Notes tab marks job holders not in it and proposes a stand-in of the same class; the leader takes it in one click.
+- The job card says who called the boss and shows the boss's note under your jobs.
+- New in Options > Raids, off by default: the job card follows the fight. After a wipe it shows that boss, after a kill the next one, when you hold a job there.
+- A raid leader's call still wins over the job card following the fight.
+- A raid's tabs are Sign-ups, Roster, Tonight, Notes, Loot and Pulls. Groups is now called Roster, and the Ready tab is part of Tonight.
+- Every tab but Sign-ups shows a one-line title in place of the raid picture, so its content has more room.
+- Options > Raids: "Start roll sends the line" is now "chat buttons send their line". Off, each chat button puts its line in your chat box.
+- /gsync: the Raids line also counts the guild's wish lists your client holds.
+- /gsraids help also names /gsraids sr and /gsraids keyword.
+- Raids now sends to the guild: a roster when an officer shares or deletes it, boss notes when an officer saves, and your wish list when it changes.
+- From a click of the raid leader, an assistant or the loot runner it also sends the boss call, roll openings, awards and the reserve list.
+- Refusals and empty tabs read the same on every Raids screen, and each empty tab says what fills it.
+- Tonight's raid always shows the Loot tab; any other raid shows it once a drop is recorded.
+- Sort groups is no longer on the Roster tab; it stays on Tonight and its All lists. The invite button reads "Invite next <n>".
+- The loot listener is off by default until it is checked in the game: Options > Raids, or /gsraids loot listen on.
+- Options > Raids also switches reading the game's loot history. /gsraids help names loot test, listen and history.
+- Loading raid data, sharing or deleting a roster, saving notes and sharing loot wait for the full guild roster, and refuse in GuildSync's words.
+- The Officers page shows whether you lead the raid now and may edit raid data, with the reason, and logs Raids' officer changes.
+
+### GuildSync
+
+- Overview: Professions covered no longer reads "0/2 at 300" when the guild roster gives every member skill 1.
+- It takes real skill from GuildSync Crafting where members share it; with none known it reads "skill unknown".
+- New Officers page in the hub window, for officers. It has an Overview, Health, Audit log and Do not invite tab.
+- The Overview has a "Needs you" block: one row per module with what waits, a count and an Open button. A row reads "unknown" when the module cannot tell yet.
+- Once per session, after the guild roster is read, officers get one chat line when something waits for them.
+- The Officers page and its lists wait for the whole guild roster, and say so when it was only partly read.
+- Health moved here from Annals: members by last online, new this week, anniversaries and former members.
+- GuildSync now keeps the guild log and each member's history on this computer, per guild. The first time, it takes over what Annals saved.
+- Audit log: every officer change the suite accepts, and the guild log, newest first. Filter by kind or by officer.
+- Do not invite: officers keep a list of names and reasons, saved on this computer and never sent. Names in your guild show on the Overview.
+- The first time, the list takes over your old Annals list, read only.
+- This character shows what it may do: which officer roles it holds (for example Banker) and why or why not. Everyone sees it, not only officers.
+
+### Kill on Sight
+
+- Officers see "N marks to approve" in Needs you; Open goes to the waiting marks.
+
+### Bank
+
+- Banker characters see "N requests, N sends to confirm" in Needs you; Open goes to the Banker tab.
+- This character's Banker role shows on the Officers page, and says when the rank is named Banker but not counted as an officer.
+- The Bank page shows a last-heard line, as the Notice Board does.
+
+### Games
+
+- Officers see "The week N draw waits" in Needs you when a weekly draw is waiting.
+
+### Annals
+
+- The Health tab is gone: guild health is on GuildSync's Officers page now.
+- The do-not-invite list is gone from Annals: it lives in GuildSync, which takes over your old Annals list as it was.
+- Annals now needs this GuildSync; with an older one it says to update GuildSync.
+
 ## 0.20.6
 
 ### Raids

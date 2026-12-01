@@ -1,5 +1,5 @@
 -- Notice Board: a GuildSync module addon (brief noticeboard/brief.md, sliced by ui-slice.md). It reads guild events
--- from the game's calendar (MODE "calendar", needs = 8 for the search field) and syncs officer notices, polls and
+-- from the game's calendar (MODE "calendar", needs = 12 for the officer plumbing) and syncs officer notices, polls and
 -- members' votes on the board, board_m and board_o domains (Store.lua).
 -- Config.lua loads first. At load it only sets the constants, the client function and event lists, registers the
 -- module and defines the shared helpers: no frame, no client call. Every module field is a thin closure that finds the
@@ -60,7 +60,7 @@ local M = GuildSync and GuildSync.RegisterModule({
   id = "board",
   title = "Notice Board",
   version = "0.4",
-  needs = 8,
+  needs = 12,
   apis = APIS,
   events = EVENTS,
   onEvent = function(event, ...) ns.Dispatch(event, ...) end,

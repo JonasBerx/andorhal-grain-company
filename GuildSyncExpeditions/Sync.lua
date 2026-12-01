@@ -477,11 +477,6 @@ local function hideRows(p)
   return list, ids
 end
 
-local function amOfficer()
-  local me = C.MyKey()
-  return me ~= nil and C.IsOfficer(me) == true
-end
-
 function ns.OwnOfficer()
   local p, hides = officer(), {}
   for _, row in ipairs(hideRows(p)) do
@@ -519,7 +514,7 @@ local function activeHides()
   local function add(hides)
     for _, h in ipairs(hides) do set[h.owner .. "\0" .. h.name] = true end
   end
-  if amOfficer() then
+  if C.OfficerCheck() then
     local own = ns.OwnOfficer()
     if own then add(own.hides) end
   end
@@ -544,7 +539,8 @@ end
 
 function ns.SetHidden(owner, name, on)
   if ns.Inert() then return nil, "demo" end
-  if not amOfficer() then return nil, "officer" end
+  local officerOk, why, text = C.OfficerCheck() -- the hub's check and sentence (API 12, issue #151)
+  if not officerOk then return nil, why, text end
   pass = nil
   local p = officer()
   local rows, ids = hideRows(p)
@@ -573,7 +569,8 @@ end
 
 function ns.SetBankRecipient(name)
   if ns.Inert() then return nil, "demo" end
-  if not amOfficer() then return nil, "officer" end
+  local officerOk, why, text = C.OfficerCheck() -- the hub's check and sentence (API 12, issue #151)
+  if not officerOk then return nil, why, text end
   local p = officer()
   if name == nil then
     p.bank, p.at = nil, 0
@@ -602,7 +599,7 @@ function ns.BankRecipient()
       if section and section.bank then consider(math.min(section.at, r.rev), r.rev, r.hash, section.bank) end
     end
   end
-  if amOfficer() then
+  if C.OfficerCheck() then
     local own = ns.OwnOfficer()
     if own and own.bank then consider(own.at, own.at, "", own.bank) end
   end

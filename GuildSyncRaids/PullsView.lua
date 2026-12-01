@@ -128,7 +128,7 @@ local function drawLists(V, pulls, R, PW)
   local function head(text) y = line(V, V.heads, T.small, text, nil, 4, y, PW - 8) end
   local function body(text, c) y = line(V, V.lines, T.highlightSmall, text, c, 12, y, PW - 16) + 4 end
   if #pulls == 0 then
-    body("No pulls recorded for this raid on this character.", ns.GREY)
+    body(ns.Text.NO_PULLS, ns.GREY)
     return y
   end
   if R.hidden == 1 then

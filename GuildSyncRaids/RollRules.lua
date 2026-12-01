@@ -5,9 +5,13 @@ if not ns.M then return end
 -- nil, why. st is the roll state RR.Open makes.
 -- Exports ns.RollRules (RR), with the constants RANGES, ENGLISH, ROLLTIME, MINTIME, MAXTIME, EXTRA, CHATMAX,
 -- OTHERSMAX, WHYMAX (the longest council reason, in bytes), REFMAX (the longest ref Record makes), MAXENTRIES (the
--- most not-counted lines Add stores per round) and:
+-- most not-counted lines Add stores per round), COUNCILTIME (the council's seconds), COUNCILMAX (council names),
+-- RESERVEMAX (the rows ReserveParse keeps) and:
 --   RR.ParseRoll(line, fmt) -> { name, roll, lo, hi } | nil    a /roll system line, fmt nil reads ENGLISH
---   RR.RollTime(v) -> seconds        RR.Open(t, opts) -> st    opts { item, suffix, count, rollTime, group, fill }
+--   RR.RollTime(v) -> seconds        RR.Open(t, opts) -> st    opts { item, suffix, count, rollTime, group, fill,
+--     only, reserved } only = { [key] = true }: only those keys roll, on 100; another key is "not named" (Again
+--     clears it). reserved = { [key] = true }: a reserved roll (st.reserved, kept by Again); in round 1 another key is
+--     "no reserve" and 99 counts too; Record answers how "sr"
 --   RR.Add(st, r, t) -> entry | nil, why                       RR.Typed(st, t, r) -> entry | nil, why
 --     Add judges first and never refuses a roll that counts. It refuses "roll" (outside lo..hi or not whole); of the
 --     lines that do not count it stores at most 3 per player per round ("repeat") and MAXENTRIES per round over all
@@ -22,19 +26,39 @@ if not ns.M then return end
 --   RR.CouncilRecord(row, pick, at, session, place) -> award | nil, why ("who", "why", "others", "ref")    row { item,
 --     suffix, n }, pick { who, why, others }
 --   RR.CouncilWhy(case, why) -> why    case "time" | "nobody" (a council item rolled), any other case answers why
---   RR.OpenLine(itemText, seconds), RR.AgainLine(itemText, names), RR.WinLine(itemText, recs) -> chat line
+--   RR.CouncilRows(wants, info) -> rows (a bad wants or info answers {})    info { raid = { [key] = name }, guild =
+--     { [key] = { class } }, standing = { [key] = "trial"|"fill" }, firstPull, council = { key }, added = { { key,
+--     name } }, last = { [key] = { item, suffix, at } } }; row { key, name, class, standing ("raider", "trial",
+--     "fill", "pug"), grey (nil, "trial", "fill-in", "not in the guild"), position, spec, has, changed, late, last,
+--     sitsOut, hand }
+--   RR.CouncilOthers(rows, winnerKey) -> text    RR.CouncilOffer(rows, left) -> nil | "open" | "main", keys
+--   RR.CouncilNames(line) -> names | nil, why    commas split, at most COUNCILMAX
+--   RR.ReserveParse(text, item, key) -> { rows, bad, notKept, why }    item(s) -> id, suffix | nil; key(name) -> key;
+--     row { name, key, item, suffix, line }, bad { line, why }; past RESERVEMAX rows go to notKept; why "No line could
+--     be read." when a line was there and no row came out. bad why: "no colon after the name", "no name before the
+--     colon", "the name holds |, ~ or a control character", "the name is over 48 bytes", "the name is not a character
+--     name" (key answered no string), "not an item link or id: <piece>", "no item after the colon"
+--   RR.ReserveLimit(size) -> 1 | 2 (1 for a 10)
+--   RR.ReserveCheck(rows, opts) -> { counted, notCounted }    opts { size, council = { [item] = true }, raid = { [key]
+--     = name }, names = { [pastedKey] = memberKey } }; why "listed twice", "council item", "not in the raid", "over
+--     the limit of <n>"
+--   RR.Reservers(rows, item, suffix, raid, used) -> keys (sorted) | nil, count (raid nil)    used { [ref] = { key, item } }
+--   RR.ReserveUse(used, ref, rec, key) -> used (a new table)
+--   RR.ReserveRecord(row, who, at, session, place) -> award (how "sr", no roll) | nil, "who" | "ref"
+--   RR.OpenLine(itemText, seconds), RR.AgainLine(itemText, names), RR.WinLine(itemText, recs),
+--     RR.ReserveLine(itemText, names, seconds) -> chat line
 --   RR.Channel(groupKind, leads) -> "RAID_WARNING" | "RAID" | "PARTY" | nil
 -- Groups rank first to last: 1 team main spec, 2 fill-in main spec, 3 off spec, 4 disenchant.
 
 local RR = { RANGES = { [100] = "ms", [99] = "os", [98] = "de" }, ENGLISH = "%s rolls %d (%d-%d)", ROLLTIME = 20,
   MINTIME = 10, MAXTIME = 60, EXTRA = 10, CHATMAX = 255, OTHERSMAX = 120, WHYMAX = 200, REFMAX = 64,
-  MAXENTRIES = 80 }
+  MAXENTRIES = 80, COUNCILTIME = 120, COUNCILMAX = 3, RESERVEMAX = 120 }
 ns.RollRules = RR
 
 local PERPLAYER = 3 -- not-counted lines stored per player per round
 local HOW = { "ms", "ms", "os", "de" }
 local GROUPHI = { 100, 100, 99, 98 }
-local LABEL = { ms = "main spec", os = "off spec", de = "disenchant", council = "council" }
+local LABEL = { ms = "main spec", os = "off spec", de = "disenchant", council = "council", sr = "soft reserve" }
 
 local function isInt(v) return type(v) == "number" and v == math.floor(v) end
 local function text(v) return type(v) == "string" and v or "" end
@@ -112,10 +136,26 @@ function RR.Open(t, opts)
   opts = type(opts) == "table" and opts or {}
   t = type(t) == "number" and t or 0
   local secs = RR.RollTime(opts.rollTime)
-  return { item = opts.item, suffix = opts.suffix, count = isInt(opts.count) and opts.count >= 1 and opts.count or 1,
+  local st = { item = opts.item, suffix = opts.suffix,
+    count = isInt(opts.count) and opts.count >= 1 and opts.count or 1,
     rollTime = secs, group = type(opts.group) == "table" and opts.group or {},
     fill = type(opts.fill) == "table" and opts.fill or {}, openedAt = t, closesAt = t + secs, round = 1, entries = {},
     settled = {}, unread = 0, dropped = 0 }
+  -- opts.only: a roll among named keys, on 100 only; a key outside it is "not named".
+  if type(opts.only) == "table" then
+    st.tie, st.tieHi, st.only = {}, 100, true
+    for k, v in pairs(opts.only) do
+      if type(k) == "string" and v == true then st.tie[k] = true end
+    end
+  end
+  -- opts.reserved: a roll among the reservers; in round 1 a key outside it is "no reserve" and 99 counts too.
+  if type(opts.reserved) == "table" then
+    st.tie, st.tieHi, st.reserved = {}, 100, true
+    for k, v in pairs(opts.reserved) do
+      if type(k) == "string" and v == true then st.tie[k] = true end
+    end
+  end
+  return st
 end
 
 local function groupOf(st, key, hi)
@@ -132,6 +172,12 @@ end
 
 local function already(x) return "already rolled " .. x.roll .. ", " .. LABEL[HOW[x.group]] end
 
+-- Why a key outside st.tie does not count.
+local function outside(st)
+  if st.reserved and st.round == 1 then return "no reserve" end
+  return st.only and "not named" or "not in the tie"
+end
+
 -- The range hi when lo-hi is one of RANGES, else nil.
 local function rangeHi(e) return e.lo == 1 and RR.RANGES[e.hi] and e.hi or nil end
 
@@ -145,8 +191,8 @@ local function judge(st, e, t, typed)
   elseif not typed and (st.closed or t >= st.closesAt) then
     e.why = "too late"
   elseif st.tie and not st.tie[e.key] then
-    e.why = "not in the tie"
-  elseif not hi or (st.tie and hi ~= st.tieHi) then
+    e.why = outside(st)
+  elseif not hi or (st.tie and hi ~= st.tieHi and not (st.reserved and st.round == 1 and hi == 99)) then
     e.why = e.lo .. "-" .. e.hi
   else
     local prior = countedOf(st, e.key)
@@ -209,7 +255,7 @@ function RR.Pick(st, i)
   if e.round ~= st.round then return nil, "not in this round" end
   local hi = rangeHi(e)
   if not st.group[e.key] then return nil, "not in the group" end
-  if st.tie and not st.tie[e.key] then return nil, "not in the tie" end
+  if st.tie and not st.tie[e.key] then return nil, outside(st) end
   if not hi then return nil, "not a roll range" end
   e.counted, e.why, e.byHand, e.group = true, nil, true, groupOf(st, e.key, hi)
   for _, x in ipairs(st.entries) do
@@ -316,7 +362,7 @@ function RR.Again(st, t, rollTime)
   if res.kind ~= "tie" then return nil, "no tie" end
   if type(t) ~= "number" then return nil, "no time" end
   for i = #st.settled + 1, #res.winners do st.settled[i] = { key = res.winners[i].key, entry = res.winners[i] } end
-  st.tie = {}
+  st.tie, st.only = {}, nil
   for _, e in ipairs(res.tied) do st.tie[e.key] = true end
   st.tieHi, st.round = res.hi, st.round + 1
   st.closesAt, st.closed = t + RR.RollTime(rollTime), nil
@@ -334,7 +380,7 @@ function RR.Record(st, pick, at, session, n, place)
   if pick.how == "bank" then
     t.how = "bank"
   elseif type(e) == "table" then
-    t.who, t.how, t.roll = e.name, HOW[e.group], e.roll
+    t.who, t.how, t.roll = e.name, st.reserved and "sr" or HOW[e.group], e.roll
     if e.byHand then t.why = "by hand" end
     local others = {}
     for _, x in ipairs(RR.Rank(st)) do
@@ -368,6 +414,249 @@ function RR.CouncilWhy(case, why)
   local s = CASE[case]
   if not s then return why end
   return why and s .. ", " .. why or s
+end
+
+-- ---------- council table ----------
+
+local GREY = { trial = "trial", fill = "fill-in", pug = "not in the guild" }
+
+-- wants (ns.Wants rows) and info (see the header) -> the council table's rows: one per key, cut to info.raid; Raiders
+-- with main spec first by position, then the other wish rows in wish order, then the hand-added rows.
+function RR.CouncilRows(wants, info)
+  if type(wants) ~= "table" or type(info) ~= "table" or type(info.raid) ~= "table" then return {} end
+  local function tbl(v) return type(v) == "table" and v or {} end
+  local guild, standing, last = tbl(info.guild), tbl(info.standing), tbl(info.last)
+  local pull = type(info.firstPull) == "number" and info.firstPull or nil
+  local council = {}
+  for _, k in ipairs(tbl(info.council)) do council[k] = true end
+  local seen, main, rest, hand = {}, {}, {}, {}
+  local function make(k, name, w)
+    local g = guild[k]
+    local s = (standing[k] == "trial" or standing[k] == "fill") and standing[k]
+      or (type(g) == "table" and "raider" or "pug")
+    local changed = type(w.changed) == "number" and w.changed or nil
+    seen[k] = true
+    return { key = k, name = name, class = type(g) == "table" and text(g.class) or "", standing = s, grey = GREY[s],
+      position = isInt(w.position) and w.position or nil, spec = (w.spec == "m" or w.spec == "o") and w.spec or nil,
+      has = w.has == true, changed = changed, late = pull ~= nil and changed ~= nil and changed > pull,
+      last = type(last[k]) == "table" and last[k] or nil, sitsOut = council[k] == true, hand = w == hand }
+  end
+  for _, w in ipairs(wants) do
+    if type(w) == "table" and type(w.key) == "string" and not seen[w.key] and info.raid[w.key] ~= nil
+      and clean(w.name) then
+      local r = make(w.key, w.name, w)
+      local list = (r.standing == "raider" and r.spec == "m") and main or rest
+      list[#list + 1] = r
+    end
+  end
+  for i, r in ipairs(main) do r.order = i end
+  table.sort(main, function(a, b)
+    local pa, pb = a.position or math.huge, b.position or math.huge
+    if pa ~= pb then return pa < pb end
+    return a.order < b.order
+  end)
+  for _, r in ipairs(main) do r.order = nil end
+  for _, r in ipairs(rest) do main[#main + 1] = r end
+  for _, h in ipairs(tbl(info.added)) do
+    if type(h) == "table" and type(h.key) == "string" and not seen[h.key] and clean(h.name) then
+      main[#main + 1] = make(h.key, h.name, hand)
+    end
+  end
+  return main
+end
+
+-- The other rows' names for a council award: row order, whole names, at most OTHERSMAX bytes, the winner left out.
+function RR.CouncilOthers(rows, winnerKey)
+  local names = {}
+  for _, r in ipairs(type(rows) == "table" and rows or {}) do
+    if type(r) == "table" and r.key ~= winnerKey and clean(r.name) then names[#names + 1] = r.name end
+  end
+  return join(names, ", ", RR.OTHERSMAX)
+end
+
+-- What the council view offers with left seconds to go: "main" and the Raider main-spec keys once time is up, "open"
+-- (and no keys) when no Raider wants it for main spec, else nil.
+function RR.CouncilOffer(rows, left)
+  local keys = {}
+  for _, r in ipairs(type(rows) == "table" and rows or {}) do
+    if type(r) == "table" and r.standing == "raider" and r.spec == "m" and type(r.key) == "string" then
+      keys[#keys + 1] = r.key
+    end
+  end
+  if #keys == 0 then return "open", keys end
+  if type(left) == "number" and left <= 0 then return "main", keys end
+  return nil
+end
+
+-- One typed line -> the council's names (commas split it, spaces around a name trimmed), at most COUNCILMAX.
+function RR.CouncilNames(line)
+  if type(line) ~= "string" then return nil, "not text" end
+  local names = {}
+  for piece in (line .. ","):gmatch("([^,]*),") do
+    local n = piece:match("^%s*(.-)%s*$")
+    if n ~= "" then
+      -- names go on the wire (kind C O field 12): no "~", no "|", no control byte
+      if n:find("[%z\1-\31~|]") then return nil, "a name holds ~, | or a control character" end
+      names[#names + 1] = n
+    end
+  end
+  if #names > RR.COUNCILMAX then return nil, "at most " .. RR.COUNCILMAX .. " names" end
+  return names
+end
+
+-- ---------- reserves ----------
+
+local NAMEMAX = 48 -- SW.KEYMAX's value; RollRules stays free of SessionWire
+
+-- The item pieces of s: split at commas outside an item link, each trimmed, empty ones left out.
+local function pieces(s)
+  local out, cur, i = {}, {}, 1
+  local function push()
+    local p = table.concat(cur):match("^%s*(.-)%s*$")
+    if p ~= "" then out[#out + 1] = p end
+    cur = {}
+  end
+  while i <= #s do
+    if s:sub(i, i) == "," then
+      push()
+      i = i + 1
+    else
+      local _, e = s:find("^|c%x+|H.-|h%[.-%]|h|r", i)
+      if not e then _, e = s:find("^|H.-|h%[.-%]|h", i) end
+      e = e or i
+      cur[#cur + 1] = s:sub(i, e)
+      i = e + 1
+    end
+  end
+  push()
+  return out
+end
+
+local function nameWhy(name)
+  if name == "" then return "no name before the colon" end
+  if name:find("[%z\1-\31~|]") then return "the name holds |, ~ or a control character" end
+  if #name > NAMEMAX then return "the name is over " .. NAMEMAX .. " bytes" end
+end
+
+-- One pasted list -> { rows, bad, notKept, why }; item(s) -> id, suffix | nil reads one piece, key(name) the key rule.
+function RR.ReserveParse(s, item, key)
+  local res, seen = { rows = {}, bad = {}, notKept = {} }, false
+  local n = 0
+  for raw in (text(s) .. "\n"):gmatch("([^\n]*)\n") do
+    n = n + 1
+    local ln = raw:gsub("\r$", ""):match("^%s*(.-)%s*$")
+    if ln ~= "" and ln:sub(1, 1) ~= "#" then
+      seen = true
+      local function bad(why) res.bad[#res.bad + 1] = { line = n, why = why } end
+      local c = ln:find(":", 1, true)
+      local name = c and ln:sub(1, c - 1):match("^%s*(.-)%s*$")
+      local nameBad = name and nameWhy(name)
+      local k = name and not nameBad and key(name)
+      if not c then
+        bad("no colon after the name")
+      elseif nameBad then
+        bad(nameBad)
+      elseif type(k) ~= "string" then
+        bad("the name is not a character name")
+      else
+        local list = pieces(ln:sub(c + 1))
+        if #list == 0 then bad("no item after the colon") end
+        for _, p in ipairs(list) do
+          local id, suffix = item(p)
+          if type(id) ~= "number" then
+            bad("not an item link or id: " .. p)
+          else
+            local into = #res.rows < RR.RESERVEMAX and res.rows or res.notKept
+            into[#into + 1] = { name = name, key = k, item = id, suffix = suffix, line = n }
+          end
+        end
+      end
+    end
+  end
+  if seen and #res.rows == 0 then res.why = "No line could be read." end
+  return res
+end
+
+-- Reserves per member: 1 in a 10, else 2.
+function RR.ReserveLimit(size)
+  return size == 10 and 1 or 2
+end
+
+-- rows (ReserveParse's) and opts { size, council, raid, names } -> { counted, notCounted }; rows are not changed.
+function RR.ReserveCheck(rows, opts)
+  opts = type(opts) == "table" and opts or {}
+  local function tbl(v) return type(v) == "table" and v or {} end
+  local council, raid, names = tbl(opts.council), tbl(opts.raid), tbl(opts.names)
+  local limit = RR.ReserveLimit(opts.size)
+  local out, seen, per = { counted = {}, notCounted = {} }, {}, {}
+  for _, r in ipairs(tbl(rows)) do
+    if type(r) == "table" and type(r.key) == "string" then
+      local k = type(names[r.key]) == "string" and names[r.key] or r.key
+      local id = k .. "\0" .. tostring(r.item) .. "\0" .. tostring(r.suffix)
+      local why = seen[id] and "listed twice" or council[r.item] and "council item"
+        or raid[k] == nil and "not in the raid" or (per[k] or 0) >= limit and "over the limit of " .. limit or nil
+      seen[id] = true
+      if why then
+        out.notCounted[#out.notCounted + 1] = { name = r.name, key = k, item = r.item, suffix = r.suffix, why = why }
+      else
+        per[k] = (per[k] or 0) + 1
+        out.counted[#out.counted + 1] = { key = k, name = r.name, item = r.item, suffix = r.suffix }
+      end
+    end
+  end
+  return out
+end
+
+-- The keys (sorted) holding an unused reserve on item/suffix who are in raid; raid nil answers nil and their count.
+function RR.Reservers(rows, item, suffix, raid, used)
+  local spent, seen, keys, n = {}, {}, {}, 0
+  for _, u in pairs(type(used) == "table" and used or {}) do
+    if type(u) == "table" and type(u.key) == "string" then spent[u.key .. "\0" .. tostring(u.item)] = true end
+  end
+  for _, r in ipairs(type(rows) == "table" and rows or {}) do
+    if type(r) == "table" and type(r.key) == "string" and r.item == item and (r.suffix == nil or r.suffix == suffix)
+      and not spent[r.key .. "\0" .. tostring(item)] and not seen[r.key] then
+      seen[r.key] = true
+      n = n + 1
+      if type(raid) == "table" and raid[r.key] ~= nil then keys[#keys + 1] = r.key end
+    end
+  end
+  if type(raid) ~= "table" then return nil, n end
+  table.sort(keys)
+  return keys
+end
+
+-- A new used table: an sr record spends key's reserve under ref, any other record clears ref.
+function RR.ReserveUse(used, ref, rec, key)
+  local out = {}
+  for k, v in pairs(type(used) == "table" and used or {}) do out[k] = v end
+  if ref == nil then return out end
+  if type(rec) == "table" and rec.how == "sr" and type(key) == "string" then
+    out[ref] = { key = key, item = rec.item }
+  else
+    out[ref] = nil
+  end
+  return out
+end
+
+-- A reserve given without a roll -> the award table for the loot log, the ref shaped as RR.Record's.
+function RR.ReserveRecord(row, who, at, session, place)
+  if type(row) ~= "table" then return nil, "no pick" end
+  if not clean(who) then return nil, "who" end
+  local ref = tostring(session) .. "." .. tostring(row.n) .. "." .. tostring(place)
+  if #ref > RR.REFMAX then return nil, "ref" end
+  return { item = row.item, suffix = row.suffix, who = who, how = "sr", at = at, ref = ref }
+end
+
+-- The raid line of a reserved roll: the reservers' names, whole, within CHATMAX; never 98.
+function RR.ReserveLine(itemText, names, seconds)
+  local list = {}
+  for _, n in ipairs(type(names) == "table" and names or {}) do
+    if clean(n) then list[#list + 1] = n end
+  end
+  local head = "Reserved roll for " .. text(itemText) .. ": "
+  local tail = ". /roll 100 main spec, /roll 99 off spec. " .. (isInt(seconds) and seconds or RR.ROLLTIME) .. " s."
+  return head .. join(list, ", ", RR.CHATMAX - #head - #tail) .. tail
 end
 
 -- The change sent for an award set by hand: every field named, false for none.

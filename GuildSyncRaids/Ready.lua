@@ -173,13 +173,13 @@ end
 local ID = "raids_r"
 local lastAnswer, rosterDirty, refreshing
 
--- One pending page refresh, only while the Ready tab is chosen (Store.lua's refreshSoon).
+-- One pending page refresh, only while the Tonight tab ("ready" before wave 4) is chosen (Store.lua's refreshSoon).
 local function refreshSoon()
   if refreshing then return end
   refreshing = true
   M.After(1, function()
     refreshing = false
-    if ns.PageState and ns.PageState.tab == "ready" then M.RefreshPage() end
+    if ns.PageState and (ns.PageState.tab == "tonight" or ns.PageState.tab == "ready") then M.RefreshPage() end
   end)
 end
 
@@ -274,11 +274,12 @@ local function onAsk(_, from)
 end
 
 -- Ask again (leader or assistant): re-records the leader and askAt (and checkAt from it when no check was seen,
--- f6708), re-reads the own buffs, sends one ask. nil when sent, else why.
+-- f6708), re-reads the own buffs, sends one ask. nil when sent, else why: a shared sentence (ns.Text, ends in ".")
+-- shown as it is, or a reason word that ReadyView frames as "Not asked: <why>.".
 function ns.ReadyAsk()
   if M.Demo() then return "demo" end
-  if not inRaid() then return "not in a raid" end
-  if not leads("player") then return "only the raid leader or an assistant can ask" end
+  if not inRaid() then return ns.Text.NO_RAID end
+  if not leads("player") then return ns.Text.LEADS end
   newCheck()
   state.askAt = now()
   if type(state.checkAt) ~= "number" then state.checkAt = state.askAt end
@@ -320,12 +321,12 @@ function ns.ReadyState()
   return out
 end
 
--- ---------- the raids_r router (O, W, B; plan Seams) ----------
+-- ---------- the raids_r router (O, W, B, L; plan Seams) ----------
 -- An owner sets ns.RaidsR[kind] = { unpack, handle, pack, subject, v } at load, in a file after this one in the TOC.
 -- The leading letter of the text (ReadyRules.Kind) decides the routing; with no owner a routed text answers nil (the
 -- hub counts "unpack") and never touches the ready check's drops.
 ns.RaidsR = {}
-local ROUTED = { O = true, W = true, B = true }
+local ROUTED = { O = true, W = true, B = true, L = true }
 
 local function entryOf(kind) return ROUTED[kind] and type(ns.RaidsR) == "table" and ns.RaidsR[kind] or nil end
 
@@ -392,12 +393,14 @@ function pull.stillWanted() return false end
 local okDomain, whyDomain = M.Comm.Register({ id = ID, prefix = "GSync", audience = "guild", owner = "self",
   maxChunks = ns.ReadyRules.DOMAINCHUNKS,
   kinds = { Y = { rule = "put" }, A = { rule = "action" }, O = { rule = "action" }, W = { rule = "action" },
-    B = { rule = "action" } },
+    B = { rule = "action" }, L = { rule = "action" } },
   actions = { A = { actor = "sender", field = "by" }, O = { actor = "sender", field = "by" },
-    W = { actor = "sender", field = "by" }, B = { actor = "sender", field = "by" } },
+    W = { actor = "sender", field = "by" }, B = { actor = "sender", field = "by" },
+    L = { actor = "sender", field = "by" } },
   -- f2: Y and A stay at MAXCHUNKS on receive, refused "limited" at the first chunk, before assembly
   limit = function(_, kind, _, _, n) return ns.ReadyRules.Within(kind, n) end,
   unpack = unpackDomain,
-  handle = { Y = onReport, A = onAsk, O = routedHandle("O"), W = routedHandle("W"), B = routedHandle("B") } })
+  handle = { Y = onReport, A = onAsk, O = routedHandle("O"), W = routedHandle("W"), B = routedHandle("B"),
+    L = routedHandle("L") } })
 if okDomain then okDomain, whyDomain = M.Sync.Pull(ID, pull) end
 if not okDomain then state.domainWhy = tostring(whyDomain) end

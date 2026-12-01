@@ -47,7 +47,9 @@ M = GuildSync and GuildSync.RegisterModule({
   id = "bank",
   title = "Bank",
   version = "0.5",
-  needs = 8, -- API 8 for the search provider (s6); API 6 for M.Kit.ItemButton/SetItem
+  -- API 12 for the officer hooks (issue #149); API 8 for the search provider (s6); API 6 for M.Kit.ItemButton/SetItem.
+  -- An API 8-11 hub keeps the module without the officer hooks.
+  needs = (tonumber(GuildSync and GuildSync.API) or 0) >= 12 and 12 or 8,
   apis = {
     "GetServerTime", "GetMoney",
     "C_Container.GetContainerNumSlots", "C_Container.GetContainerItemInfo",
@@ -86,6 +88,11 @@ M = GuildSync and GuildSync.RegisterModule({
     refresh = function(frame) if ns.Page then ns.Page.Refresh(frame) end end,
   },
   slash = slash,
+  -- API 12 (issue #149): what waits for a Banker, and this character's Banker row; nil (unknown) before Ranks.lua runs
+  officer = {
+    needs = function() if ns.Ranks then return ns.Ranks.Needs() end end,
+    roles = function() if ns.Ranks then return ns.Ranks.Roles() end end,
+  },
   search = { find = function(text) return ns.SearchFind and ns.SearchFind(text) end },
   selftest = function()
     if ns.Health then return ns.Health.SelfTest() end

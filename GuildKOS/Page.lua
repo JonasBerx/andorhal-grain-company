@@ -1596,6 +1596,11 @@ local function layoutTabs(page, demo)
   return not officer and page.tab == "waiting"
 end
 
+-- Page.ShowWaiting(): every built page shows its Waiting tab (officer.needs' open, issue #148).
+function Page.ShowWaiting()
+  for _, page in pairs(pages) do showTab(page, "waiting") end
+end
+
 function Page.Build(frame, src)
   compat = src.compat
   local page = { cards = {}, n = 0, contentHeight = 0, src = src, frame = frame, children = {}, tab = "list" }

@@ -5,7 +5,7 @@
 -- Local ids everywhere: store items CC.ITEMS[i].id, an earned project badge k is CC.PROJECT_BADGE_BASE + k; only the
 -- wire body (ns.CompanyBody) carries the place in its kind (badge 1-4 store, 5-10 project 1-6).
 -- S14 (o1773): a week's tickets sit on one character's row (tickets.key, prevKey after a roll); their numbers are
--- CC.Number(week, that key, i). An officer (ns.IsOfficer(ns.MyKey()) at call time) keeps hides (own entries marked
+-- CC.Number(week, that key, i). An officer (GuildSync.Comm.OfficerCheck() at call time) keeps hides (own entries marked
 -- own, then carried resolved ones) and the week's draw in company.officer; CompanySync packs them into the own row.
 -- The payout reads only the resolved officer draw (ns.CompanyOfficerDraw) once it has held PAY_HOLD (d1601).
 -- CompanySync's functions are read at call time: ns.CompanyProjects for actions, the unwrapped ns.CompanyRaw for
@@ -289,9 +289,11 @@ end
 
 -- ---------- officer state (d1601-d1609) ----------
 
+-- The hub's check (API 12, issue #150): fails closed on an unread or partial roster; why and text are its own.
 local function officerMe()
   local me = ns.MyKey and ns.MyKey()
-  return me ~= nil and ns.IsOfficer ~= nil and ns.IsOfficer(me) == true, me
+  local yes, why, text = ns.OfficerCheck()
+  return yes == true, me, why, text
 end
 
 local function charsOf(key)
@@ -335,12 +337,13 @@ local function ownOf(hides)
   return own, carried
 end
 
--- d1607: one entry per Hide, stamped ns.Now(). Refusals in order: demo, officer, unknown, self, full (d1615). An
--- unhide frees its place: at HIDE_MAX own entries a new key replaces the oldest own unhide, else "full".
+-- d1607: one entry per Hide, stamped ns.Now(). Refusals in order: demo, the hub's officer check (roster, partial or
+-- officer, with its sentence as the third value), unknown, self, full (d1615). An unhide frees its place: at HIDE_MAX
+-- own entries a new key replaces the oldest own unhide, else "full".
 function ns.SetHidden(key, on)
   if ns.Inert() then return nil, "demo" end
-  local isOfficer, me = officerMe()
-  if not isOfficer then return nil, "officer" end
+  local isOfficer, me, why, text = officerMe()
+  if not isOfficer then return nil, why, text end
   local rows, isPartial, _, known
   if ns.Roster then rows, isPartial, _, known = ns.Roster() end
   if type(key) ~= "string" or type(rows) ~= "table" or rows[key] == nil then return nil, "unknown" end
@@ -484,6 +487,20 @@ function ns.CompanySettle(t)
     end
   end
   if dirty then changed() end
+end
+
+-- The Company page's last-heard line (issue #150): heard is true once an officer's games_c message arrived this session
+-- (d1609); at is the newest rev of an officer's stored row. GuildSync.Comm.LastHeard cannot answer for games_c: on a
+-- put-rule domain no record is an officer record, and its rev is any member's row. In demo nothing saved is read.
+function ns.CompanyLastHeard()
+  if M.Demo() then return false, nil end
+  local heard = #(ns.CompanyHeardOfficers and ns.CompanyHeardOfficers() or {}) > 0
+  local me, at = ns.MyKey and ns.MyKey(), nil
+  for key, r in pairs(ns.CompanyRecords and ns.CompanyRecords() or {}) do
+    if key ~= me and type(r) == "table" and type(r.rev) == "number" and ns.IsOfficer(key) == true
+      and (at == nil or r.rev > at) then at = r.rev end
+  end
+  return heard, at
 end
 
 -- draw: the resolved officer draw of the last week (name and byName added); waiting while there is none, with the

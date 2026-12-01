@@ -641,9 +641,9 @@ function PageBoard.Refresh(root, tab, width)
   local demo = ns.InDemo()
   if st.demo ~= demo then st.editing, st.demo = nil, demo end
 
-  local last = ns.Store.LastOfficerUpdate()
-  if not ns.Store.OfficerHeardThisSession() and last then
-    st.lastUpdate:SetText("No officer heard this session; last officer update " .. ago(last) .. ".")
+  local last, heard = ns.Store.LastHeard()
+  if not heard then
+    st.lastUpdate:SetText("No officer heard this session" .. (last and "; last officer update " .. ago(last) or "") .. ".")
     st.lastUpdate:Show()
   else
     st.lastUpdate:Hide()

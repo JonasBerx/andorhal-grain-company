@@ -427,51 +427,11 @@ Mark.Cleanup = cleanup
 
 ns.Store.OnTargetMerged(function() cleanup() end)
 
--- ---------- issue 44 s6 (q3): an officer hears a member's new waiting mark ----------
--- One "KOS: ..." line and one hub toast when a merged kos_m record from a member on the roster brings a waiting mark
--- this session has not counted yet; at most one ping per PING_GAP (the marks inside the gap are counted, never pinged
--- later), none under /gsync demo, none on a member's client. A mark timed before this session's login is backlog: it
--- shows in the Waiting count, it never pings. Nothing is saved or sent.
-local PING_GAP = 60 -- seconds between two pings on this client
-local pingSince   -- this session's login time (Mark.Login), else the first merge's
-local lastPing    -- the time of the last ping
-local counted = {} -- markerKey .. "/" .. guid .. "/" .. time -> true: marks this session has counted
-
--- Mark.PingLine(n) -> the ping's chat line naming n waiting marks.
-function Mark.PingLine(n)
-  return "KOS: A new mark waits for an officer (" .. tostring(n) .. " waiting on the Kill on Sight page)."
-end
-
--- Hub.lua's onLogin: marks timed before t are backlog.
-function Mark.Login(t) if type(t) == "number" and t > 0 then pingSince = t end end
-
+-- ---------- issue 44 s6: an officer's Waiting (N) follows a member's new waiting mark ----------
+-- The hub's login line and Needs block name the waiting marks (officer.needs, issue #148): no line or toast of our own.
 ns.Store.OnMemberMerged(function(key, rec)
-  local me = myKey()
-  if type(key) ~= "string" or key == me or type(rec) ~= "table" then return end
-  if not ns.Hub or ns.Hub.InDemo() then return end
-  local c = type(GuildSync) == "table" and GuildSync.Comm or nil
-  if not (me and c and c.IsOfficer(me) == true) then return end
-  local roster = c.Roster()
-  if type(roster) ~= "table" or roster[key] == nil then return end
-  local t = now()
-  pingSince = pingSince or t
-  local fresh = 0
-  for _, m in ipairs(waitingOf(rec)) do
-    local at = tonumber(m.time)
-    local id = key .. "/" .. tostring(m.guid) .. "/" .. tostring(m.time)
-    if at and at >= pingSince and not counted[id] then
-      counted[id] = true
-      fresh = fresh + 1
-    end
-  end
-  if fresh == 0 then return end
-  ns.Hub.Refresh() -- the officer's Waiting (N) follows
-  if lastPing and t - lastPing < PING_GAP then return end
-  lastPing = t
-  local n = #Mark.Waiting()
-  print(Mark.PingLine(n))
-  ns.Hub.Toast({ title = "Kill on Sight", text = n == 1 and "1 mark waits for an officer"
-    or (n .. " marks wait for an officer"), icon = SKULL })
+  if type(key) ~= "string" or key == myKey() or type(rec) ~= "table" or not ns.Hub then return end
+  if #waitingOf(rec) > 0 then ns.Hub.Refresh() end
 end)
 
 return Mark

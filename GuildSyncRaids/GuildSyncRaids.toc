@@ -16,6 +16,7 @@ ReadyRules.lua
 RosterRules.lua
 WishRules.lua
 LootRules.lua
+LootShareRules.lua
 RollRules.lua
 NotesCodec.lua
 NotesRules.lua
@@ -32,6 +33,7 @@ Loot.lua
 SessionWire.lua
 LootPolicy.lua
 NotesStore.lua
+LootShare.lua
 Page.lua
 RaidList.lua
 RaidView.lua
@@ -41,8 +43,10 @@ ReadyView.lua
 GroupsView.lua
 RosterEdit.lua
 WishCard.lua
+WishTip.lua
 LootView.lua
 LootWindow.lua
+LootBoard.lua
 RollPopup.lua
 NotesView.lua
 JobCard.lua

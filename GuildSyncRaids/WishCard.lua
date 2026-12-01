@@ -3,10 +3,12 @@ if not ns.M then return end
 
 -- My wish list (ticket 58, wave 1): the "wish" owner card (Page.lua's ns.Cards contract), then the two slots other
 -- views call, ns.YouWish (the "You tonight" cell) and ns.DrawWants (who on a raid wants an item). The card shows the
--- last-changed line, the entry box (Paste.lua's multi-line form, in entryBox only: the kit has no multi-line input),
--- Add, the sentence and the lines it could not read, then one row per item: icon, name, slot, the spec button, Up,
--- Down and Remove. Every edit goes through ns.WishRules, then ns.WishSave, then a redraw. ns.Items, ns.WishMine,
--- ns.WishSave and ns.Wants are looked up at call time. Nothing here is protected, so an edit works in combat.
+-- last-changed line with ns.WishSent's state (wave 4), the entry box (Paste.lua's multi-line form, in entryBox only:
+-- the kit has no multi-line input), Add, the sentence and the lines it could not read, then one row per item: icon,
+-- name, the slot line (with "have it" for a held item; on a narrow row it sits at the right of the name's line), the
+-- Main spec / Off spec switch, Up, Down and Remove. Every
+-- edit goes through ns.WishRules, then ns.WishSave, then a redraw. ns.Items, ns.WishMine, ns.WishSave, ns.WishSent
+-- and ns.Wants are looked up at call time. Nothing here is protected, so an edit works in combat.
 -- Every pasted or other player's text goes through ns.Escape.
 
 local M, R = ns.M, ns.WishRules
@@ -17,6 +19,15 @@ local NOBODY = "Nobody on this raid wants it."
 local QMARK = "Interface\\Icons\\INV_Misc_QuestionMark"
 local ROW_H = 44 -- one row: the name line over the slot and the buttons
 local LINE_H = 14
+local DOT = " \194\183 "
+-- The row by its width at draw, three ways: wide (the slot line under the name keeps SLOT_LONG px beside the long
+-- words), middle (it keeps SLOT_SHORT px beside the short words) and narrow (neither: the short words, and the slot
+-- line on the first line at the right, SLOT_TOP_W wide, the name ending left of it). FIXED is Up, Down and Remove
+-- with the three 4 px gaps, ICON_W the icon column, SLOT_GAP the gap between the slot line and Main.
+local LONG = { main = { "Main spec", 66 }, off = { "Off spec", 58 } }
+local SHORT = { main = { "Main", 44 }, off = { "Off", 36 } }
+local FIXED, ICON_W, SLOT_GAP = 40 + 50 + 64 + 3 * 4, 42, 6
+local SLOT_LONG, SLOT_SHORT, SLOT_TOP_W = 100, 90, 100
 
 local P = { rows = {}, typed = "" } -- the card's frames, its pooled rows and the text the player last typed
 local writing = false -- set while the card itself writes the entry box, so OnTextChanged skips it
@@ -60,17 +71,33 @@ end
 
 -- ---------- the card ----------
 
-local function drawChanged(list)
-  P.changed:SetText(list.changed and ("Changed " .. ns.When("%a %d %b %H:%M", list.changed)) or "Changed: never")
+local function textColour(fs, name)
+  local c = C[name]
+  fs:SetTextColor(c[1], c[2], c[3])
 end
 
--- One pooled row on the list's scroll child: icon, name, slot and the four buttons. row.i is set at each draw.
+-- The title row: the changed line, then " · " and ns.WishSent's text in its own label (green for sent, else grey);
+-- no separator and an empty label when ns.WishSent answers nothing.
+local function drawChanged(list)
+  local fn = ns.WishSent
+  local state, text
+  if type(fn) == "function" then state, text = fn() end
+  local line = list.changed and ("Changed " .. ns.When("%a %d %b %H:%M", list.changed)) or "Changed: never"
+  local shown = state ~= nil and type(text) == "string"
+  P.changed:SetText(shown and (line .. DOT) or line)
+  P.state:SetText(shown and text or "")
+  textColour(P.state, state == "sent" and "green" or "grey")
+end
+
+-- One pooled row on the list's scroll child: icon, name, slot and the five buttons. row.i is set at each draw.
+-- op "m" or "o" sets that spec; a click on the spec the item already has changes and saves nothing.
 local function edit(row, op)
   local list = mine()
   local out
-  if op == "spec" then
+  if op == "m" or op == "o" then
     local item = list.items[row.i]
-    out = item and R.SetSpec(list, row.i, item.spec == "m" and "o" or "m", now())
+    if not item or item.spec == op then return end
+    out = R.SetSpec(list, row.i, op, now())
   elseif op == "remove" then
     out = R.Remove(list, row.i, now())
   else
@@ -106,40 +133,69 @@ local function rowAt(i)
   row.down:SetPoint("TOPRIGHT", row.remove, "TOPLEFT", -4, 0)
   row.up = button(row, "Up", 40, function() edit(row, "up") end)
   row.up:SetPoint("TOPRIGHT", row.down, "TOPLEFT", -4, 0)
-  row.spec = button(row, "Main spec", 76, function() edit(row, "spec") end)
-  row.spec:SetPoint("TOPRIGHT", row.up, "TOPLEFT", -4, 0)
+  -- the spec switch: Off right next to Main, both left of Up
+  row.off = button(row, LONG.off[1], LONG.off[2], function() edit(row, "o") end)
+  row.off:SetPoint("TOPRIGHT", row.up, "TOPLEFT", -4, 0)
+  row.main = button(row, LONG.main[1], LONG.main[2], function() edit(row, "m") end)
+  row.main:SetPoint("TOPRIGHT", row.off, "TOPLEFT", 0, 0)
   row.slot = ns.Label(row, T.highlightSmall)
   row.slot:SetPoint("TOPLEFT", 42, -24)
-  row.slot:SetPoint("TOPRIGHT", row.spec, "TOPLEFT", -6, -4)
-  row.slot:SetTextColor(C.grey[1], C.grey[2], C.grey[3])
-  -- "have it": shown only for an item the last possession check found held (item.has == true)
-  row.have = ns.Label(row, T.highlightSmall, "RIGHT")
-  row.have:SetPoint("TOPRIGHT", row.spec, "TOPLEFT", -6, -4)
-  row.have:SetTextColor(C.green[1], C.green[2], C.green[3])
-  row.have:SetText("have it")
+  row.slot:SetPoint("TOPRIGHT", row.main, "TOPLEFT", -6, -4)
+  row.slot:SetWordWrap(false)
   P.rows[i] = row
   return row
 end
 
+-- One switch button: its text and width, and chosen (highlight locked, the highlight text role) or not.
+local function drawSwitch(b, word, chosen)
+  b:SetText(word[1])
+  b:SetWidth(word[2])
+  b.chosen = chosen
+  b:SetNormalFontObject(chosen and T.highlight or T.normal)
+  if chosen then b:LockHighlight() else b:UnlockHighlight() end
+end
+
 local function drawRows()
   local list = mine()
+  local L = P.layout or ns.Layout()
+  local free = L.viewW - 24 - 22 - ICON_W - FIXED - SLOT_GAP
+  local words, narrow = LONG, false
+  if free - LONG.main[2] - LONG.off[2] < SLOT_LONG then
+    words = SHORT
+    narrow = free - SHORT.main[2] - SHORT.off[2] < SLOT_SHORT
+  end
   for i, item in ipairs(list.items) do
     local row = rowAt(i)
     row.i = i
     local name, icon, slot = itemOf(item.id)
     row.icon:SetTexture(icon)
     row.name:SetText(name)
-    row.slot:SetText(slot)
-    row.have:SetShown(item.has == true)
-    -- the slot text ends left of "have it" when it shows, else left of the spec button
-    row.slot:ClearAllPoints()
-    row.slot:SetPoint("TOPLEFT", 42, -24)
+    -- the slot line: for a held item (the last possession check) "<slot> · have it" in green on a wide row and
+    -- "have it" alone on a middle or narrow one, so a long slot never cuts the mark; else the slot in grey
     if item.has == true then
-      row.slot:SetPoint("TOPRIGHT", row.have, "TOPLEFT", -4, 0)
+      row.slot:SetText((words == LONG and slot ~= "") and (slot .. DOT .. "have it") or "have it")
+      textColour(row.slot, "green")
     else
-      row.slot:SetPoint("TOPRIGHT", row.spec, "TOPLEFT", -6, -4)
+      row.slot:SetText(slot)
+      textColour(row.slot, "grey")
     end
-    row.spec:SetText(item.spec == "o" and "Off spec" or "Main spec")
+    -- a narrow row has no room under the name: the slot line goes to the first line at the right
+    row.slot:ClearAllPoints()
+    row.name:ClearAllPoints()
+    row.name:SetPoint("TOPLEFT", 42, -4)
+    if narrow then
+      row.slot:SetJustifyH("RIGHT")
+      row.slot:SetWidth(SLOT_TOP_W)
+      row.slot:SetPoint("TOPRIGHT", 0, -6)
+      row.name:SetPoint("TOPRIGHT", row.slot, "TOPLEFT", -4, 2)
+    else
+      row.slot:SetJustifyH("LEFT")
+      row.slot:SetPoint("TOPLEFT", 42, -24)
+      row.slot:SetPoint("TOPRIGHT", row.main, "TOPLEFT", -6, -4)
+      row.name:SetPoint("TOPRIGHT", 0, -4)
+    end
+    drawSwitch(row.main, words.main, item.spec ~= "o")
+    drawSwitch(row.off, words.off, item.spec == "o")
     row:ClearAllPoints()
     row:SetPoint("TOPLEFT", P.child, "TOPLEFT", 0, -(i - 1) * ROW_H)
     row:SetPoint("TOPRIGHT", P.child, "TOPRIGHT", 0, -(i - 1) * ROW_H)
@@ -208,26 +264,10 @@ local function onTextChanged(self, userInput)
   setText(self, P.typed)
 end
 
--- The entry box: the Inset with the kit's pillBg fill and Paste.lua's multi-line EditBox as the scroll child (the
--- kit has no multi-line input; this is the one place the card keeps the old form).
+-- The entry box: ns.InsetTextBox (Page.lua), the module's one multi-line box.
 local function entryBox(body, level)
-  local inset = K.Inset(body) or CreateFrame("Frame", nil, body)
+  local inset, box = ns.InsetTextBox(body, 0)
   inset:SetFrameLevel(level)
-  local fill = inset:CreateTexture(nil, "ARTWORK")
-  fill:SetAllPoints(inset)
-  fill:SetColorTexture(C.pillBg[1], C.pillBg[2], C.pillBg[3], C.pillBg[4])
-  local scroll, spare = ns.ScrollArea(inset)
-  scroll:SetPoint("TOPLEFT", 8, -7)
-  scroll:SetPoint("BOTTOMRIGHT", -22, 7)
-  spare:Hide()
-  local box = CreateFrame("EditBox", nil, scroll)
-  box:SetMultiLine(true)
-  box:SetMaxLetters(0)
-  box:SetAutoFocus(false)
-  box:SetFontObject("ChatFontNormal")
-  box:SetWidth(400)
-  scroll:SetScrollChild(box)
-  scroll:SetScript("OnSizeChanged", function(_, w) if w then box:SetWidth(w) end end)
   return inset, box
 end
 
@@ -237,14 +277,17 @@ local function build(card)
   P.title = ns.Label(body, T.normal)
   P.title:SetPoint("TOPLEFT", 12, -26)
   P.title:SetText("My wish list")
+  P.state = ns.Label(body, T.highlightSmall, "RIGHT")
+  P.state:SetPoint("TOPRIGHT", -12, -27)
   P.changed = ns.Label(body, T.highlightSmall, "RIGHT")
-  P.changed:SetPoint("TOPRIGHT", -12, -27)
+  P.changed:SetPoint("TOPRIGHT", P.state, "TOPLEFT", 0, 0)
+  P.changed:SetPoint("TOPLEFT", P.title, "TOPRIGHT", 8, -1) -- a long state text never runs under the title
+  P.changed:SetWordWrap(false)
   P.hint = ns.Label(body, T.highlightSmall)
   P.hint:SetPoint("TOPLEFT", 12, -46)
   P.hint:SetText(HINT)
   P.inset, P.box = entryBox(body, card:GetFrameLevel() + 1)
   P.inset:SetPoint("TOPLEFT", 12, -64)
-  P.box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   P.box:SetScript("OnEnterPressed", function() M.Safe(add) end)
   P.box:SetScript("OnTextChanged", function(self, userInput)
     if writing then return end
@@ -292,11 +335,10 @@ end
 local slots = setmetatable({}, { __mode = "k" }) -- box -> what DrawWants made in it and its last pick
 local BOX_H = 28 -- the item box line: the box and "Say in raid"
 local SHOWN = 3 -- wanter lines at most; the rest are counted on the title line (98 px in all)
-local DOT = " \194\183 "
 local SLOT_HINT = "Click a drop, or shift-click an item here, to see who wants it."
 local SAY_MAX = 255 - #"/raid " -- the chat line, so the filled text with "/raid " fits 255 bytes
 local ANSWER = { sent = "Sent to raid chat.", filled = "In your chat box: press Enter to send.",
-  ["not in a raid"] = "Not in a raid.", demo = "Demo: nothing is said." }
+  ["not in a raid"] = ns.Text.NO_RAID, demo = "Demo: nothing is said." }
 
 local function hideSlot(s)
   s.input:Hide()

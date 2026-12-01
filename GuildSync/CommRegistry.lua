@@ -174,8 +174,9 @@ function Comm.MyKey() return myKey() end
 local MODULE_PREFIX = { guild = "GSync", officers = "GSyncO" } -- audience -> the one prefix open to modules for it
 local MODULE_MAX_CHUNKS = 16
 local BULK_PREFIX, BULK_MAX_CHUNKS = "GSyncB", 64 -- bulk = true: guild audience only, its own lane (API 5)
-local MODULE_MAX_DOMAINS = 4    -- per module: one module cannot crowd the GSync round-robin
+local MODULE_MAX_DOMAINS = 4    -- guild domains per module: one module cannot crowd the GSync round-robin (#154)
 local moduleOf = {}             -- domain id -> the title of the module that registered it
+local guildOf = {}              -- domain id -> true for a module's guild-audience domain (the ones the cap counts)
 
 -- true | nil, why. The hub keeps its own copy: kinds and actions deep-copied, proto dropped, maxChunks clamped to 16,
 -- unpack and every handle wrapped so a throw is recorded under the module's title. The id is the module id or
@@ -214,9 +215,11 @@ function Comm.RegisterModuleDomain(moduleId, title, spec)
   for kind, fn in pairs(spec.handle) do
     if type(fn) == "function" then handle[kind] = ns.Attributed(title, fn) end
   end
-  local count = 0
-  for _, owner in pairs(moduleOf) do if owner == title then count = count + 1 end end
-  if count >= MODULE_MAX_DOMAINS then return nil, "too many domains" end
+  if audience == "guild" then -- officers domains ride GSyncO, outside the GSync round-robin, so they are not counted
+    local count = 0
+    for did, owner in pairs(moduleOf) do if owner == title and guildOf[did] then count = count + 1 end end
+    if count >= MODULE_MAX_DOMAINS then return nil, "too many domains" end
+  end
   local cap = bulk and BULK_MAX_CHUNKS or MODULE_MAX_CHUNKS
   local copy = {
     id = id, prefix = prefix, audience = audience, owner = ns.PlainCopy(spec.owner),
@@ -228,6 +231,7 @@ function Comm.RegisterModuleDomain(moduleId, title, spec)
   local ok, why = Comm.Register(copy)
   if not ok then return nil, why end
   moduleOf[id] = title
+  guildOf[id] = audience == "guild" or nil
   return true
 end
 

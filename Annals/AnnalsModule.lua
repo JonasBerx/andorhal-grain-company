@@ -1,7 +1,7 @@
 -- Annals AnnalsModule: Annals as a GuildSync module (window plan D2, D4-D8, D14, D17). Registers with the hub
--- (needs 8), builds the Annals page in the GuildSync window with one Kit tab per tab file, owns /annals, the selftest,
+-- (needs 12), builds the Annals page in the GuildSync window with one Kit tab per tab file, owns /annals, the selftest,
 -- the status line, the demo hand-off and the recorded page width, and exports the seam ns.AnnalsModule: the only
--- thing the tab files (AnnalsJourney, AnnalsRace, AnnalsLevelLog, AnnalsAchievements, AnnalsHealth) reach.
+-- thing the tab files (AnnalsJourney, AnnalsRace, AnnalsLevelLog, AnnalsAchievements) reach.
 -- ns.AnnalsModule is always a table; M and Kit are set only when GuildSync registered the module (D2).
 -- Reads only ns.Annals* and the Lua whitelist; every client call goes through ns.AnnalsHost. AnnalsCore loads after
 -- this file, so every Core call is looked up when it runs.
@@ -10,7 +10,7 @@ local Rules, View, Host = ns.AnnalsRules, ns.AnnalsView, ns.AnnalsHost
 local A = {}
 ns.AnnalsModule = A
 
-local TAB_FILES = { "AnnalsJourney", "AnnalsRace", "AnnalsLevelLog", "AnnalsAchievements", "AnnalsHealth" }
+local TAB_FILES = { "AnnalsJourney", "AnnalsRace", "AnnalsLevelLog", "AnnalsAchievements" }
 local TAB_H = 32
 local BUTTON_H = 22
 local FALLBACK_TAB_W = 110
@@ -122,16 +122,8 @@ function A.ReadDone() return core().readDone == true end
 function A.NoGuild(G) return type(G) ~= "table" or next(G.chars or {}) == nil end
 function A.Now() return core().Now() end
 function A.DemoGen() return core().DemoGen() end
-function A.DniAdd(name, guid, reason) return core().DniAdd(name, guid, reason) end
-function A.DniRemove(id) return core().DniRemove(id) end
 function A.Date(fmt, t) return Host.Date(fmt, t) end
-function A.CanViewOfficerNote() return Host.CanViewOfficerNote() end
 function A.Say(text) return Host.Say(text) end
-
--- Health shows in the demo or for an officer: whoever the hub counts as one (D6, D240).
-function A.HealthVisible()
-  return core().Demo() or Host.IsOfficer()
-end
 
 -- ---------- the page state (D4, D17) ----------
 
@@ -147,8 +139,6 @@ function A.Current() return current end
 
 local function refreshTab()
   if not page then return end
-  -- Health no longer visible (demo off, rank lost): the page refresh hides it and moves to Journey (f3012).
-  if current == "health" and not A.HealthVisible() then return refresh() end
   local t = tabOf(current)
   local holder = page.holders[current]
   if t and holder and type(t.refresh) == "function" then A.M.Safe(t.refresh, holder) end
@@ -170,7 +160,6 @@ end
 
 function A.Select(key)
   if not tabOf(key) then return end
-  if key == "health" and not A.HealthVisible() then return end
   current = key
   show()
 end
@@ -242,14 +231,9 @@ local function build(frame)
   frame:SetScript("OnSizeChanged", function(_, w) A.M.Safe(onSize, w) end)
 end
 
--- Health's tab follows its visibility; a hidden current Health falls back to Journey (D6). Then the current tab draws.
+-- The current tab draws.
 refresh = function()
   if not page then return end
-  local health = tabOf("health")
-  local shows = health ~= nil and type(health.visible) == "function" and health.visible() == true
-  local b = (page.tabs and page.tabs.health) or (page.buttons and page.buttons.health)
-  if b then if shows then b:Show() else b:Hide() end end
-  if current == "health" and not shows then current = "journey" end
   show()
   A.PaintTabDot()
 end
@@ -308,7 +292,7 @@ local function slash(msg)
   if cmd == "status" then
     local Core = core()
     local pm, em = Host.MaxLevels()
-    local text = View.StatusText(Core.G(), Host.Guild(), pm, em, Host.IsOfficer(), Core.Demo())
+    local text = View.StatusText(Core.G(), Host.Guild(), pm, em, Core.Demo())
     for line in string.gmatch(tostring(text or ""), "[^\n]+") do Host.Say(line) end
   elseif cmd == "demo" then
     local arg = string.lower(rest or "")
@@ -329,14 +313,13 @@ local function selftest()
   local G = Core.G()
   local n = 0
   for _ in pairs(G and G.chars or {}) do n = n + 1 end
-  return "pass", n .. " members, last read " .. ((G and G.lastPartial) and "partial" or "full") .. ", Health "
-    .. (A.HealthVisible() and "shown" or "hidden")
+  return "pass", n .. " members, last read " .. ((G and G.lastPartial) and "partial" or "full")
 end
 
 local function status()
   local Core = core()
   local pm, em = Host.MaxLevels()
-  local text = View.StatusText(Core.G(), Host.Guild(), pm, em, Host.IsOfficer(), Core.Demo())
+  local text = View.StatusText(Core.G(), Host.Guild(), pm, em, Core.Demo())
   -- The hub escapes the status field itself (API.md), so View's doubled | is undone here (f3021).
   return (string.gsub(string.match(tostring(text or ""), "^[^\n]*"), "||", "|"))
 end
@@ -402,7 +385,7 @@ local M = Host.RegisterModule({
   id = "annals",
   title = "Annals",
   version = "0.4",
-  needs = 8,
+  needs = 12,
   page = {
     title = "Annals",
     icon = "Interface\\Icons\\INV_Misc_Book_09",

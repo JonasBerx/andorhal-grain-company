@@ -30,7 +30,8 @@ local M = GuildSync and GuildSync.RegisterModule({
   id = "games",
   title = "Games",
   version = "0.1",
-  needs = 9,
+  -- API 12 (issue #150): the officer check and the officer hooks
+  needs = 12,
   -- The flight checks and the chat box are optional (f7075): a missing one means no prompt, or the plain share line.
   apis = { "GetServerTime",
     -- GetGuildInfo (f7100, Store.lua): optional because it is absent from the API dataset, as in NoticeBoard.
@@ -115,6 +116,10 @@ local M = GuildSync and GuildSync.RegisterModule({
     spend = function(n) if ns.Spend then return ns.Spend(n) end end,
     credit = function(n) if ns.Credit then return ns.Credit(n) end end,
   },
+  -- API 12 (issue #150): the week's draw waiting for an officer feeds the hub's Needs block (Company.lua)
+  officer = {
+    needs = function() if ns.OfficerNeeds then return ns.OfficerNeeds() end return nil end,
+  },
   -- API 9: picks a game after the hub has shown the page. An unknown key leaves the page as it is (Page.lua).
   openTo = function(key)
     if type(key) == "string" and ns.SelectGame then ns.SelectGame(key) end
@@ -144,4 +149,5 @@ ns.Roster = GuildSync.Comm.Roster
 ns.Member = GuildSync.Comm.Member
 ns.Key = GuildSync.Comm.Key
 ns.Person = GuildSync.Comm.Person -- API 7: the boards fold a player's characters under their main (q1547)
+ns.OfficerCheck = GuildSync.Comm.OfficerCheck -- API 12: true | nil, why, text (issue #150)
 ns.IsOfficer = GuildSync.Comm.IsOfficer -- S14: the officer of a games_c section is the stored record's key (d1602)

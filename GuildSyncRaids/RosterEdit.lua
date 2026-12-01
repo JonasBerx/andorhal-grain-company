@@ -1,29 +1,62 @@
 local _, ns = ...
 if not ns.M then return end
--- RosterEdit.lua: ticket 56 stage C. The "roster" owner card, registered in ns.Cards at load (end of file):
--- a held roster (read only, for everyone), the New roster form and the draft editor (officers only). Drafts live in
--- GuildSyncRaidsDB.drafts, made at the first saved change only; in demo they live in a table in memory. Nothing here
--- shares or sends: Publish stays disabled until the next version.
+-- RosterEdit.lua: ticket 56 stages C and D. The "roster" owner card, registered in ns.Cards at load (end of file):
+-- a held roster (for everyone; Edit and Delete for officers), the New roster form and the draft editor (officers
+-- only). Drafts live in GuildSyncRaidsDB.drafts, made at the first saved change only; in demo they live in a table in
+-- memory, dropped once the demo is off. Only Publish, Publish mine anyway and Delete roster share (ns.PublishRoster,
+-- ns.DeleteRoster in Store.lua); every other edit stays local. The overwrite warning reads ns.RosterHead through
+-- Rules.RosterConflict; Edit and Take theirs build a draft with RosterRules' R.FromLineup.
+-- The look is the approved mockup's (d126): while a draft or the New roster form is open the card takes the page's
+-- full width (the raid list is covered), with two rows of controls, the groups on the left, the guild's level-60
+-- list as a card on the right, and under the groups the count line, the class counts, one bar (the hint, an error, or
+-- the picked name with To reserve, Take out, Cancel) and the reserve.
+-- Stage E (speed): in the editor "Add sign-ups" and "Add my raid" seat many people in one click (R.AddMany, so the
+-- level-60 rule holds for each); on a held roster's card an officer has "Copy" (a new draft of it) and "Post to raid
+-- chat", which says one line a click through ns.SayLine: that sends only while the saved send setting is on, and
+-- fills the chat box otherwise.
+-- People are picked, not typed in (d124): the Add box filters, and Add opens a menu of the guild's level-60 members
+-- (RosterRules' R.Matches and R.Add over ns.RosterPeople()). A seat that is not one keeps its place, with a mark.
+-- Names are also dragged (d125): "Add" opens the people panel, a kit list over the raid list, left of the card. A
+-- name is dragged from it onto a seat or the reserve, a seated name onto another seat, the reserve, or back onto
+-- the panel (out of the roster). Every drop runs RosterRules' R.Drop inside edit(); the drag itself (a ghost frame
+-- that follows the cursor, and the target under it at the release) is the one helper below the kit has no piece
+-- for. Where the kit list cannot be made, "Add" opens the tick menu instead.
 
 local M = ns.M
 local K = M.Kit
 local R = ns.RosterRules
 local T = K.Tokens.text -- a text role is read in a function only (made on the first read)
 
-local HINT = "Click a seat, then another, to swap them. Right-click a seat for more."
+local HINT = "Drag a name to a seat, or click a name, then a seat."
 local FORM_HINT = "Name the roster, pick its size and raid, then press Make draft."
-local NOTE = "sharing starts in the next version"
+local PUBLISHED = "Published."
+local PUBLISHED_LATER = "Published. It goes out when the game allows it."
 local GONE = "This roster is gone."
 local ARRIVING = "This roster is still arriving."
 local UNREADABLE = "This draft cannot be read."
 local SAFE_WHY = "That did not work; see /gsync errors."
 local ROLES = { { "T", "Tank" }, { "H", "Healer" }, { "D", "DPS" }, { "", "Not set" } }
+local TICK_TITLE = "Tick a name to seat it"
+local MENU_H = 300   -- the tick menu (the fallback) shows 15 rows (the title and 14 names); the rest scroll
+local ROW_H = 16     -- a row of the guild list
+local LIST_W = 204   -- the guild list card
+local TOP = 62       -- the editor's body starts here, under the two rows of controls
+local BAR_H = 26     -- the bar under the class counts
+local SIZES = { 10, 20, 40 }
+local LIST_FOOT = "Drop a seated name here to take it out."
+local POST_MAX = 249 -- a posted line: 255 less the "/raid " it sits behind in the chat box
+local POST_WHY = { demo = "demo: nothing is shared", ["not in a raid"] = ns.Text.NO_RAID,
+  ["no chat box"] = "The chat box could not be opened." }
 
 local open           -- { kind = "held"|"draft"|"new", id } or nil (D1)
-local sel            -- the chosen place { g, s } in the editor, or nil
+local sel            -- the picked person in the editor: { key, name }, or nil (a click on a name picks it)
+local pickClass      -- the class chip chosen in the guild list (a class word), or nil for All
+local post = {}      -- "Post to raid chat": { key = the roster, i = the line said last, text = all its lines }
 local form = { size = 40 } -- the New roster form's size and raid ({ id, finish } or nil)
 local E = {}         -- the card's pieces, made by build
 local memory = {}    -- the demo store (D9): never ns.DB()
+local noted          -- { key, text }: the open draft's publish note, until the next edit or another roster opens
+local drag           -- the running drag: { key = the draft it started on, from = R.Drop's from }, or nil
 
 local function esc(s) return ns.Escape(tostring(s or "")) end
 local function now()
@@ -39,6 +72,7 @@ local function officer() return ns.IsOfficer(ns.MyKey()) and true or false end
 -- Read only: never creates the key.
 local function drafts()
   if demo() then return memory end
+  if next(memory) ~= nil then memory = {} end
   local db = ns.DB()
   local t = db and db.drafts
   return type(t) == "table" and t or {}
@@ -47,6 +81,7 @@ end
 -- The first committed change makes the key.
 local function writable()
   if demo() then return memory end
+  if next(memory) ~= nil then memory = {} end
   local db = ns.DB()
   if type(db.drafts) ~= "table" then db.drafts = {} end
   return db.drafts
@@ -85,7 +120,11 @@ function ns.OpenRoster(kind, id)
   if kind ~= "held" and not officer() then return nil, "officer" end
   -- Typed, unsaved text goes to the draft it was typed into before another roster opens (review f1).
   if E.name then M.Safe(commitName) end
-  open, sel, E.err = { kind = kind, id = id }, nil, nil
+  open, sel, E.err, noted = { kind = kind, id = id }, nil, nil, nil
+  E.said = nil
+  post = {} -- "Post to raid chat" starts at its first line again
+  pickClass = nil
+  if E.ghost then E.ghost:Hide() end -- a drag that is still running ends here
   if kind == "new" then form = { size = 40 } end
   if E.name then
     local d = current()
@@ -109,12 +148,15 @@ local function edit(fn, key)
     if not d and not (open and open.kind == "new") then return end
     local n, args = select("#", ...), { ... }
     local ran = false
+    noted = nil
+    E.said = nil
     M.Safe(function()
       local good, why = fn(d, unpack(args, 1, n))
       E.err = (not good) and why or nil
       ran = true
     end)
     if not ran then E.err = SAFE_WHY end
+    if E.err then sel = nil end -- the error takes the bar: nobody stays picked out of sight
     if open then redraw() end
   end
 end
@@ -132,7 +174,9 @@ local function ctxFor(d)
   local ev = linked(view, d and d.event)
   local lineups = {}
   for _, l in pairs(view.lineupOf or {}) do lineups[#lineups + 1] = l end
-  return { keyFn = ns.Key, signups = ev and ev.signups or nil, lineups = lineups, rows = ns.Roster() }
+  local P = ns.RosterPeople()
+  return { keyFn = P.keyFn, rows = P.rows, ready = P.ready, level = P.level, signups = ev and ev.signups or nil,
+    lineups = lineups }
 end
 
 local function heldKeys(view)
@@ -154,19 +198,16 @@ local function curEvent()
   return form.event and form.event.id
 end
 
-local function sizeMenu(owner)
-  K.Menu(owner, function(_, root)
-    for _, n in ipairs({ 10, 20, 40 }) do
-      root:CreateRadio(n .. " players", function(v) return curSize() == v end, edit(function(d, v)
-        if d then
-          sel = nil
-          return R.Resize(d, v)
-        end
-        form.size = v
-        return true
-      end), n)
+-- The size buttons (10, 20, 40): the open draft is resized, or the New roster form's size is set.
+local function setSize(n)
+  edit(function(d)
+    if d then
+      sel = nil
+      return R.Resize(d, n)
     end
-  end)
+    form.size = n
+    return true
+  end)()
 end
 
 local function raidMenu(owner)
@@ -200,8 +241,22 @@ local function paintStatus()
   color(E.hint, col)
 end
 
--- The Add box's matches (D12): one button per match, "No match" when there is none.
-local function matchMenu(owner)
+-- A person's key as the editor keeps it: the guild key, else the name itself (a name the guild key rule refuses).
+local function keyOf(name) return ns.Key(name) or name end
+
+-- Seats person on dd in the first free seat, else on the reserve (the tick menu's add).
+local function addPerson(dd, person)
+  local p, whyAdd = R.Add(dd, person, nil, ctxFor(dd))
+  if not p then return nil, whyAdd end
+  sel = nil
+  return true
+end
+
+-- The fallback where the kit list cannot be made: a kit menu with one tick row per level-60 guild member not seated
+-- on the draft whose name holds the box's text, listed when the menu opens. A tick seats that person at once (the
+-- first free seat, else the reserve) and the menu stays open; an untick takes that person out again. A row reads
+-- and acts only while the draft it was made for is the open one.
+local function matchMenu()
   if not officer() then return end
   local d = current()
   if not d then return end
@@ -210,28 +265,290 @@ local function matchMenu(owner)
   local list, why = R.Matches(E.add:GetText(), d, ctx)
   E.err = why
   paintStatus()
-  K.Menu(owner, function(_, root)
-    for _, entry in ipairs(list) do
-      root:CreateButton(entry.text, edit(function(dd, person)
-        local place
-        if sel and sel.g > 0 and dd.groups[sel.g] and dd.groups[sel.g][sel.s] == false then place = sel end
-        local p, whyAdd = R.Add(dd, person, place, ctxFor(dd))
-        if not p then return nil, whyAdd end
-        sel = nil
-        E.add:SetText("")
-        return true
-      end, key), entry.value)
+  local function seated(person)
+    if not (open and open.kind == "draft" and open.id == key) then return false end
+    return R.Find(current(), person.key, ns.Key) ~= nil
+  end
+  local toggle = edit(function(dd, person)
+    local place = R.Find(dd, person.key, ns.Key)
+    if place then
+      sel = nil
+      return R.Remove(dd, place)
     end
-    if #list == 0 then root:CreateTitle("No match") end
+    return addPerson(dd, person)
+  end, key)
+  K.Menu(E.addButton, function(_, root)
+    if #list == 0 then
+      -- while the guild list is not whole the rule's sentence says so; the title must not say "no match"
+      root:CreateTitle(ctx.ready and ("No level " .. R.MIN_LEVEL .. " guild member matches.") or why)
+      return
+    end
+    root:SetScrollMode(MENU_H)
+    root:CreateTitle(TICK_TITLE)
+    for _, entry in ipairs(list) do root:CreateCheckbox(entry.text, seated, toggle, entry.value) end
   end)
+end
+
+-- ---------- picking, the drag and the guild list (d125, d126) ----------
+
+-- R.Drop's from for a person: the place they sit at now (looked up again: an edit may have moved them), else a row
+-- of the list.
+local function fromOf(dd, person)
+  local place = R.Find(dd, person.key, keyOf)
+  if place then return { place = place } end
+  return { person = { name = person.name, key = person.key } }
+end
+
+-- A click on a name (a seat's, a reserve name's, a list row's): that person is picked; the same name again, not.
+local function pick(key, name)
+  if sel and sel.key == key then sel = nil else sel = { key = key, name = name } end
+  E.err, E.said = nil, nil
+  redraw()
+end
+
+-- The picked person goes to `to` ("reserve", "out", or { place }) through R.Drop, as an edit of the open draft.
+local function movePicked(to)
+  local person = sel
+  if not (person and open) then return end
+  edit(function(dd)
+    sel = nil
+    return R.Drop(dd, fromOf(dd, person), to, ctxFor(dd))
+  end, open.id)()
+end
+
+-- Where a drop can land, in the order it is tried: the lineup's seats, the reserve, then the guild list (out).
+local function dropTargets()
+  local out = ns.LineupTargets(E.card)
+  if E.people then out[#out + 1] = { frame = E.people, to = "out" } end
+  return out
+end
+
+-- The one drag helper (the kit has no piece for a drag; the shape is BagGrid.lua's and Blizzard's raid frame's).
+-- Start: a ghost with the name over the button, moved with the cursor by StartMoving. The draft and what is dragged
+-- are noted now, not at the release.
+local function dragStart(button, from, name)
+  if not officer() then return end
+  local d = current()
+  if not d then return end
+  if drag then E.ghost:Hide() end -- an earlier drag whose release never came
+  drag = { key = open.id, from = from }
+  local g = E.ghost
+  g.text:SetText(esc(name))
+  g:SetSize(button:GetWidth(), button:GetHeight())
+  g:ClearAllPoints()
+  g:SetPoint("CENTER", button, "CENTER", 0, 0)
+  g:Show()
+  g:StartMoving()
+end
+
+-- Ends a drag whose release never came (the game sends no OnDragStop to a frame that went away under it): at the
+-- next press on a seat or a list row. The card is drawn again, since it held its redraws back meanwhile.
+local function dragCancel()
+  if not drag then return end
+  E.ghost:Hide()
+  redraw()
+end
+
+-- Stop: the ghost goes (its OnHide ends the move and forgets the drag), then the first shown target under the cursor
+-- takes the drop through R.Drop, as an edit of the draft the drag started on. No target: the roster is unchanged,
+-- and the card is drawn again (it held its redraws back while the drag ran).
+local function dragStop()
+  local dg = drag
+  if not dg then return end
+  E.ghost:Hide()
+  local to
+  for _, target in ipairs(dropTargets()) do
+    local f = target.frame
+    if to == nil and f and f:IsVisible() and f:IsMouseOver() then to = target.to end
+  end
+  local ran = false
+  if to ~= nil then
+    edit(function(dd)
+      ran = true
+      sel = nil
+      return R.Drop(dd, dg.from, to, ctxFor(dd))
+    end, dg.key)()
+  end
+  if not ran then redraw() end -- a miss, or an edit that was not allowed to run: edit() drew nothing
+end
+
+-- A highlight behind a kit button (made on first use), shown for the one that is on (a size, a class chip).
+local function lit(b, on)
+  if not rawget(b, "lit") then
+    b.lit = b:CreateTexture(nil, "ARTWORK")
+    b.lit:SetAllPoints(b)
+    K.Atlas(b.lit, "common-button-list-small-selected", K.Tokens.colour.active)
+  end
+  b.lit:SetShown(on and true or false)
+end
+
+-- "Add" in the guild list card and Enter in its filter box: the list is filtered again by the box's text (the
+-- rule's sentence, when it has one, goes on the bar); where the kit list cannot be made, the tick menu opens.
+local function filterPressed()
+  if not officer() then return end
+  local d = current()
+  if not d then return end
+  if not E.list then return matchMenu() end
+  local ctx = ctxFor(d)
+  ctx.class = pickClass
+  local _, why = R.Matches(E.add:GetText(), d, ctx)
+  E.err = why
+  if why then sel = nil end -- the error takes the bar: nobody stays picked out of sight
+  redraw()
+end
+
+-- The guild list card, made by build: a kit card with a heading, the filter box, the class chips, a kit list of the
+-- people R.Matches offers and a foot line. A row picks its person on a click and starts a drag. Without the kit list
+-- (E.list nil) the card holds the filter box and an "Add" button that opens the tick menu.
+local function buildPeople(body)
+  local P = K.Card(body, LIST_W, 100) or CreateFrame("Frame", nil, body)
+  P.head = ns.Label(P, T.highlight)
+  P.head:SetWordWrap(false)
+  P.head:ClearAllPoints()
+  P.head:SetPoint("TOPLEFT", 8, -8)
+  E.add = K.InputBox(P, LIST_W - 22, LIST_W - 22)
+  E.add:ClearAllPoints()
+  E.add:SetPoint("TOPLEFT", 12, -26)
+  E.add:SetScript("OnEnterPressed", function() M.Safe(filterPressed) end)
+  E.add:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  P.chips = {}
+  P.foot = ns.Label(P, T.small)
+  color(P.foot, ns.GREY)
+  P.foot:ClearAllPoints()
+  P.foot:SetPoint("BOTTOMLEFT", 8, 6)
+  P.host = CreateFrame("Frame", nil, P)
+  E.list = K.List(P.host, ROW_H, function(row) -- on E, a plain table: nil where the kit list cannot be made
+    row.sel = row:CreateTexture(nil, "ARTWORK")
+    row.sel:SetAllPoints(row)
+    K.Atlas(row.sel, "common-button-list-small-selected", K.Tokens.colour.active)
+    row.role = ns.Label(row, T.highlightSmall)
+    row.role:ClearAllPoints()
+    row.role:SetPoint("LEFT", 2, 0)
+    row.role:SetWidth(12)
+    row.text = ns.Label(row, T.highlightSmall)
+    row.text:SetWordWrap(false)
+    row.text:ClearAllPoints()
+    row.text:SetPoint("LEFT", 16, 0)
+    row.class = ns.Label(row, T.small)
+    row.class:SetWordWrap(false)
+    row.class:ClearAllPoints()
+    row.class:SetPoint("RIGHT", -2, 0)
+    color(row.class, ns.GREY)
+    row.text:SetPoint("RIGHT", row.class, "LEFT", -4, 0)
+    K.ListHover(row, "Interface\\QuestFrame\\UI-QuestTitleHighlight")
+    row:RegisterForClicks("LeftButtonUp")
+    row:RegisterForDrag("LeftButton")
+    row:SetScript("OnMouseDown", function(self)
+      self.dragged = nil
+      M.Safe(dragCancel) -- a drag whose release never came ends at the next press
+    end)
+    row:SetScript("OnClick", function(self)
+      M.Safe(function()
+        if rawget(self, "dragged") then -- the release that ends a drag is no click
+          self.dragged = nil
+          return
+        end
+        local person = rawget(self, "person")
+        if person and officer() and current() then pick(person.key, person.name) end
+      end)
+    end)
+    row:SetScript("OnDragStart", function(self)
+      M.Safe(function()
+        local person = rawget(self, "person") -- copied now: a list row is reused for another person as the list scrolls
+        if not person then return end
+        self.dragged = true
+        dragStart(self, { person = { name = person.name, key = person.key } }, person.name)
+      end)
+    end)
+    row:SetScript("OnDragStop", function() M.Safe(dragStop) end)
+  end, function(row, entry)
+    row.person = entry.value
+    row.role:SetText(R.ROLE_WORD[entry.role] and entry.role or "-")
+    row.text:SetText(esc(entry.name))
+    ns.ClassText(row.text, entry.class)
+    row.class:SetText(entry.class or "")
+    row.sel:SetShown(sel ~= nil and sel.key == entry.value.key)
+  end)
+  if E.list then P.list = E.list end
+  E.addButton = K.Button(P, "Add", 60, function() filterPressed() end)
+  E.addButton:ClearAllPoints()
+  E.addButton:SetPoint("TOPLEFT", 8, -50)
+  P:EnableMouse(true)
+  P:Hide()
+  return P
+end
+
+-- The class chips: "All", then one per class on offer (the rule's short words); the chosen one is lit.
+local function drawChips(P, classes)
+  local labels = { { text = "All" } }
+  for _, word in ipairs(classes) do labels[#labels + 1] = { text = R.SHORT[word] or word, word = word } end
+  local perRow, w = 5, math.floor((LIST_W - 16 - 4 * 3) / 5)
+  for i, c in ipairs(labels) do
+    local b = P.chips[i]
+    if not b then
+      b = K.Button(P, c.text, w, function(self)
+        pickClass = rawget(self, "word")
+        redraw()
+      end)
+      P.chips[i] = b
+    end
+    b.word = c.word
+    b:SetText(c.text)
+    b:ClearAllPoints()
+    b:SetPoint("TOPLEFT", 8 + ((i - 1) % perRow) * (w + 3), -50 - math.floor((i - 1) / perRow) * 24)
+    b:Show()
+    lit(b, pickClass == c.word)
+  end
+  for i = #labels + 1, #P.chips do P.chips[i]:Hide() end
+  return math.ceil(#labels / perRow) * 24
+end
+
+-- Draws the guild list card for draft d at (x, y) on the body, w wide and h high; d nil hides it.
+local function drawPeople(d, x, y, h)
+  local P = E.people
+  if not d then
+    P:Hide()
+    return
+  end
+  P:ClearAllPoints()
+  P:SetPoint("TOPLEFT", x, -y)
+  P:SetSize(LIST_W, h)
+  local ctx = ctxFor(d)
+  ctx.class = pickClass
+  local list, _, info = R.Matches(E.add:GetText(), d, ctx)
+  local offered = false
+  for _, word in ipairs(info.classes) do offered = offered or word == pickClass end
+  if pickClass and not offered then -- the chosen class has nobody left on offer: its chip is gone, so the filter goes too
+    pickClass, ctx.class = nil, nil
+    list, _, info = R.Matches(E.add:GetText(), d, ctx)
+  end
+  P.head:SetText("Guild \194\183 level " .. R.MIN_LEVEL .. " (" .. #list .. ")")
+  local foot = LIST_FOOT
+  if info.low > 0 then
+    foot = foot .. "\nBelow level " .. R.MIN_LEVEL .. ": " .. info.low .. (info.low == 1 and " member" or " members") .. ", not shown."
+  end
+  P.foot:SetWidth(LIST_W - 16)
+  P.foot:SetText(foot)
+  if E.list then
+    E.addButton:Hide()
+    local chipsH = drawChips(P, info.classes)
+    P.host:ClearAllPoints()
+    P.host:SetPoint("TOPLEFT", 8, -(50 + chipsH + 2))
+    P.host:SetPoint("BOTTOMRIGHT", -8, 34)
+    E.list:SetRows(list, true)
+  else
+    E.addButton:Show()
+  end
+  P:Show()
 end
 
 local function seatMenu(owner, d, place)
   local seat = (place.g == 0) and d.reserve[place.s] or (d.groups[place.g] or {})[place.s]
   if type(seat) ~= "table" then return end
   local key = open.id
+  local mark = R.Mark(seat, ns.RosterPeople())
   K.Menu(owner, function(_, root)
-    root:CreateTitle(esc(seat.name))
+    root:CreateTitle(esc(seat.name) .. (mark and (" (" .. mark .. ")") or ""))
     for _, field in ipairs({ { "role", "Main role" }, { "off", "Off-spec" } }) do
       root:CreateTitle(field[2])
       for _, r in ipairs(ROLES) do
@@ -262,8 +579,9 @@ local function seatMenu(owner, d, place)
   end)
 end
 
-local function same(a, b) return a and b and a.g == b.g and a.s == b.s end
-
+-- A click on a seat (d126): with someone picked who does not sit there, that person is placed on it (a seated one
+-- swaps with whoever sits there, one from the list takes the seat); else the seat's own person is picked. An empty
+-- seat with nobody picked does nothing. A right click opens the seat's menu.
 local function onSeat(place, button, mouseButton)
   if not officer() then return end
   local d = current()
@@ -272,32 +590,214 @@ local function onSeat(place, button, mouseButton)
     seatMenu(button, d, place)
     return
   end
-  if sel == nil then
-    sel = place
-    redraw()
-  elseif same(sel, place) then
-    sel = nil
-    redraw()
-  else
-    local a = sel
-    sel = nil
-    edit(function(dd) return R.Swap(dd, a, place) end)()
+  local seat = (place.g == 0) and d.reserve[place.s] or (d.groups[place.g] or {})[place.s]
+  local occupant = type(seat) == "table" and keyOf(seat.name) or nil
+  if sel and sel.key ~= occupant then
+    movePicked({ place = { g = place.g, s = place.s } })
+  elseif type(seat) == "table" then
+    pick(occupant, seat.name)
   end
 end
 
 local function confirmDiscard(owner)
   local d = current()
   if not d then return end
+  local key = open.id
   K.Menu(owner, function(_, root)
     root:CreateTitle("Discard " .. esc(d.name) .. "?")
     root:CreateButton("Discard draft", edit(function()
-      local good, why = R.Discard(writable(), open.id)
+      local good, why = R.Discard(writable(), key)
       if not good then return nil, why end
       open, sel = nil, nil
       ns.ShowCard(nil)
       return true
-    end))
+    end, key))
   end)
+end
+
+-- ---------- publish, the overwrite warning, Edit and Delete (stage D: D5, D7, D8, D9) ----------
+
+-- Another officer's newer save or delete of the draft's roster ({ by, at, gone }), or nil. Reads only.
+local function conflictOf(d)
+  local me = ns.MyKey()
+  local head = ns.RosterHead(d.id)
+  return ns.Rules.RosterConflict(head, d.base, d.baseBy, me)
+end
+
+-- The orange warning line for conflictOf's answer (the same words as Store.lua's rosterRefusal), escaped; raw: with
+-- the name unescaped, for the error line, which paintStatus escapes once.
+local function warnText(c, raw)
+  local rows = ns.Roster()
+  local r = c.by and rows[c.by]
+  local who = raw and tostring((r and r.name) or c.by or "?") or ns.Who(rows, c.by)
+  local ago = ns.Rules.Duration(now() - (tonumber(c.at) or now()))
+  if c.gone then return who .. " deleted this roster " .. ago .. " ago." end
+  return who .. " saved a newer version " .. ago .. " ago."
+end
+
+-- Publish (force false: held back while the warning shows, with the warning's sentence on the error line) and Publish
+-- mine anyway (force true), as edit callbacks. On success writes the draft's base and baseBy and the publish note.
+local function publish(force)
+  return function(d)
+    if not d then return nil end
+    local c = not force and conflictOf(d)
+    if c then return nil, warnText(c, true) end
+    local key = open.id
+    local good, res = ns.PublishRoster(d, force)
+    if not good then return nil, res end
+    d.base, d.baseBy = res.gen, ns.MyKey()
+    local gate = type(M.Comm.Gate) == "function" and M.Comm.Gate("raids")
+    noted = { key = key, text = gate and PUBLISHED or PUBLISHED_LATER }
+    return true
+  end
+end
+
+-- Take theirs: the held roster copied over the draft (same id), or the draft discarded after a delete. An edit
+-- callback: answers true, or nil and the sentence.
+local function takeTheirs(d)
+  if not d then return nil end
+  local c = conflictOf(d)
+  if not c then return true end
+  local key = open.id
+  if c.gone then
+    local good, why = R.Discard(writable(), key)
+    if not good then return nil, why end
+    open, sel = nil, nil
+    ns.ShowCard(nil)
+    return true
+  end
+  local id = tostring(d.id)
+  local head = ns.RosterHead(id)
+  local l = ns.View().lineupOf["g" .. id]
+  if not l or not head or head.mixed then return nil, ARRIVING end
+  local rows = ns.Roster()
+  local nd, why = R.FromLineup(l, head, now(), drafts(), ns.Key, rows)
+  if not nd then return nil, why end
+  sel = nil
+  writable()[key] = nd
+  return true
+end
+
+-- Edit on a held card (officers): opens the roster's draft, made from the held lineup when there is none.
+local function editHeld()
+  if not (officer() and open and open.kind == "held") then return end
+  local key = open.id
+  local id = string.sub(tostring(key), 2)
+  if type(drafts()[id]) == "table" then return ns.OpenRoster("draft", id) end
+  local head = ns.RosterHead(id)
+  local rows = ns.Roster()
+  local d, why = R.FromLineup(ns.View().lineupOf[key], head, now(), drafts(), ns.Key, rows)
+  if not d then
+    E.err = why
+    return redraw()
+  end
+  writable()[id] = d
+  return ns.OpenRoster("draft", id)
+end
+
+-- Delete on a held card (officers): a kit menu made for this roster's key; its action acts on that key only.
+local function confirmDelete(owner)
+  if not (officer() and open and open.kind == "held") then return end
+  local key = open.id
+  local held
+  for _, l in ipairs(ns.View().lineups or {}) do if l.key == key then held = l end end
+  if not held then return end
+  K.Menu(owner, function(_, root)
+    root:CreateTitle("Delete " .. esc(held.name) .. " for the whole guild?")
+    root:CreateButton("Delete roster", function()
+      if not officer() then return end
+      local ran, good, why = false, nil, nil
+      M.Safe(function()
+        good, why = ns.DeleteRoster(key)
+        ran = true
+      end)
+      if not ran then why = SAFE_WHY end
+      if open and open.kind == "held" and open.id == key then E.err = (not good) and why or nil end
+      if open then redraw() end
+    end)
+  end)
+end
+
+-- ---------- speed (stage E) ----------
+
+-- "Add sign-ups" (an edit callback): everyone signed up for the draft's raid, in sign-up order; bench and tentative
+-- go to the reserve. The bar then says how many were added and why the others were not.
+local function addSignups(dd)
+  if not dd then return nil end
+  local ev = linked(ns.View(), dd.event)
+  if dd.event == nil then return nil, "Link the draft to a raid first." end
+  if not ev then return nil, "The draft's raid is not in the raid list any more." end
+  local res, why = R.AddMany(dd, R.SignupPeople(ev.signups, ns.Key), ctxFor(dd))
+  if not res then return nil, why end
+  E.said = R.AddedLine(res)
+  return true
+end
+
+-- "Add my raid" (an edit callback): everyone in the raid or party this character is in (ns.RaidRoster, Group.lua).
+local function addRaid(dd)
+  if not dd then return nil end
+  local list, why = ns.RaidRoster()
+  if type(list) ~= "table" then
+    return nil, why == "combat" and "The raid cannot be read in combat." or ns.Text.NO_GROUP
+  end
+  local people = {}
+  for _, m in ipairs(list) do
+    if type(m) == "table" and type(m.name) == "string" then people[#people + 1] = { name = m.name, key = m.key } end
+  end
+  local res, whyAdd = R.AddMany(dd, people, ctxFor(dd))
+  if not res then return nil, whyAdd end
+  E.said = R.AddedLine(res)
+  return true
+end
+
+-- "Copy" on a held card (officers): a new draft of the roster (R.Copy), opened in the editor.
+local function copyHeld()
+  if not (officer() and open and open.kind == "held") then return end
+  local view = ns.View()
+  local rows = ns.Roster()
+  local d, why = R.Copy(view.lineupOf[open.id], now(), drafts(), heldKeys(view), ns.Key, rows)
+  if not d then
+    E.err = why
+    return redraw()
+  end
+  writable()[d.id] = d
+  return ns.OpenRoster("draft", d.id)
+end
+
+-- "Post to raid chat" on a held card (officers): one line a click, a group at a time and then the reserve, round
+-- again after the last. ns.SayLine decides: it sends only while the saved send setting is on and the game allows it,
+-- and fills the chat box otherwise. The card's line says which line went where, or why none did.
+local function postHeld()
+  if not (officer() and open and open.kind == "held") then return end
+  local key = open.id
+  local lineup = ns.View().lineupOf[key]
+  if not lineup then
+    E.err = ARRIVING
+    return redraw()
+  end
+  local lines = {}
+  for _, part in ipairs(R.PostParts(lineup)) do
+    -- 249: the chat box holds 255 characters and the line goes in behind "/raid " when it is not sent
+    local packed = ns.PackLines(part.head, part.names, POST_MAX) -- a local first: nil for a line it cannot pack
+    for _, text in ipairs(type(packed) == "table" and packed or {}) do lines[#lines + 1] = text end
+  end
+  if #lines == 0 then
+    E.err = "This roster has nobody to post."
+    return redraw()
+  end
+  local all = table.concat(lines, "\n")
+  -- the next line of this roster; from the first again when another roster was posted last or its lines changed
+  local i = (post.key == key and post.text == all and post.i or 0) + 1
+  if i > #lines then i = 1 end
+  local good, how = ns.SayLine("RAID", lines[i])
+  if good then
+    post.key, post.i, post.text = key, i, all
+    E.err = "Line " .. i .. " of " .. #lines
+      .. (how == "sent" and " sent to raid chat." or " is in your chat box: press Enter to send it.")
+  else
+    E.err = POST_WHY[how] or ("That line could not be posted (" .. tostring(how) .. ").")
+  end
+  redraw()
 end
 
 -- ---------- the card ----------
@@ -329,6 +829,33 @@ end
 
 local function build(card)
   local body = card.body
+  E.card = card
+  -- Under the card while it is widened over the raid list: a base that keeps the list out of sight.
+  E.cover = card:CreateTexture(nil, "BACKGROUND", nil, -8)
+  E.cover:SetAllPoints(card)
+  K.Atlas(E.cover, "groupfinder-Stat-StoneBG", K.Tokens.colour.pillBg)
+  E.cover:Hide()
+  -- The drag's ghost: on the card (never inside the list, which clips its rows), above everything while it moves.
+  E.ghost = CreateFrame("Frame", nil, body)
+  E.ghost:SetFrameStrata("DIALOG")
+  E.ghost:SetMovable(true)
+  E.ghost:EnableMouse(false)
+  E.ghost.art = E.ghost:CreateTexture(nil, "BACKGROUND")
+  E.ghost.art:SetAllPoints(E.ghost)
+  K.Atlas(E.ghost.art, "common-button-list-small-selected", K.Tokens.colour.active)
+  E.ghost.text = ns.Label(E.ghost, T.highlightSmall)
+  E.ghost.text:SetWordWrap(false)
+  E.ghost.text:ClearAllPoints()
+  E.ghost.text:SetPoint("LEFT", 2, 0)
+  E.ghost:SetScript("OnHide", function(self)
+    M.Safe(function()
+      self:StopMovingOrSizing()
+      drag = nil
+      self:Hide() -- hidden with its card it keeps its shown flag, and would come back with the card
+    end)
+  end)
+  E.ghost:Hide()
+  -- a held roster's card
   E.title = ns.Label(body, T.highlight)
   E.title:SetWordWrap(false)
   at(E.title, 12, 12)
@@ -336,60 +863,107 @@ local function build(card)
   E.detail:SetWordWrap(false)
   at(E.detail, 12, 32)
   color(E.detail, ns.GREY)
+  E.edit = K.Button(body, "Edit", 60, function() M.Safe(editHeld) end)
+  E.edit:ClearAllPoints()
+  E.edit:SetPoint("BOTTOMLEFT", 12, 6)
+  E.delete = K.Button(body, "Delete", 70, function(self) M.Safe(confirmDelete, self) end)
+  E.delete:ClearAllPoints()
+  E.delete:SetPoint("BOTTOMLEFT", 80, 6)
+  E.copy = K.Button(body, "Copy", 60, function() M.Safe(copyHeld) end)
+  E.copy:ClearAllPoints()
+  E.copy:SetPoint("BOTTOMLEFT", 156, 6)
+  E.post = K.Button(body, "Post to raid chat", 120, function() M.Safe(postHeld) end)
+  E.post:ClearAllPoints()
+  E.post:SetPoint("BOTTOMLEFT", 222, 6)
+  -- row 1 of the editor and the form: Back to raids, the name, the size, the raid, Discard
+  E.back = K.Button(body, "Back to raids", 100, function()
+    M.Safe(function()
+      if E.name then commitName() end
+      open, sel = nil, nil
+      ns.ShowCard(nil)
+    end)
+  end)
+  at(E.back, 12, 9)
   E.name = K.InputBox(body, 140, 140)
   E.name:SetText("")
-  at(E.name, 12, 12)
+  at(E.name, 122, 10)
   E.name:SetScript("OnEnterPressed", function(self)
     M.Safe(commitName)
     self:ClearFocus()
   end)
   E.name:SetScript("OnEditFocusLost", function() M.Safe(commitName) end)
   E.name:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-  E.size = K.Button(body, "40 players", 70, function(self) sizeMenu(self) end)
-  at(E.size, 158, 11)
-  E.raid = K.Button(body, "No raid", 110, function(self) raidMenu(self) end)
-  at(E.raid, 234, 11)
-  E.add = K.InputBox(body, 180, 180)
-  at(E.add, 12, 40)
-  E.add:SetScript("OnEnterPressed", function(self) M.Safe(matchMenu, self) end)
-  E.add:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-  E.addButton = K.Button(body, "Add", 60, function() matchMenu(E.add) end)
-  at(E.addButton, 198, 39)
-  E.discard = K.Button(body, "Discard", 80, function(self) confirmDiscard(self) end)
-  at(E.discard, 264, 39)
+  E.sizes = {}
+  for i, n in ipairs(SIZES) do
+    E.sizes[i] = K.Button(body, tostring(n), 32, function() setSize(n) end)
+    at(E.sizes[i], 268 + (i - 1) * 36, 9)
+  end
+  E.raid = K.Button(body, "No raid", 114, function(self) raidMenu(self) end)
+  at(E.raid, 380, 9)
+  E.discard = K.Button(body, "Discard", 70, function(self) confirmDiscard(self) end)
+  -- row 2: the status (or the warning, or the publish note) and Publish; Make draft on the form
+  E.status = ns.Label(body, T.highlightSmall)
+  E.status:SetWordWrap(false)
+  at(E.status, 12, 40)
+  E.warn = ns.Label(body, T.highlightSmall)
+  E.warn:SetWordWrap(false)
+  at(E.warn, 12, 40)
+  color(E.warn, ns.ORANGE)
+  E.note = ns.Label(body, T.disable)
+  E.note:SetWordWrap(false)
+  at(E.note, 12, 40)
+  E.publish = K.Button(body, "Publish", 76, edit(publish(false)))
+  E.mine = K.Button(body, "Publish mine anyway", 136, edit(publish(true)))
+  E.theirs = K.Button(body, "Take theirs", 96, edit(takeTheirs))
   E.make = K.Button(body, "Make draft", 100, function() makeDraft() end)
-  at(E.make, 12, 39)
+  E.addSignups = K.Button(body, "Add sign-ups", 96, edit(addSignups))
+  E.addRaid = K.Button(body, "Add my raid", 92, edit(addRaid))
+  -- the bar under the class counts: the hint, an error, or the picked name with its three buttons
   E.hint = ns.Label(body, T.highlightSmall)
   E.hint:SetWordWrap(false)
-  at(E.hint, 12, 66)
-  E.publish = K.Button(body, "Publish", 80, nil, false)
-  E.publish:ClearAllPoints()
-  E.publish:SetPoint("BOTTOMLEFT", 12, 6)
-  E.note = ns.Label(body, T.disable)
-  E.note:SetPoint("LEFT", E.publish, "RIGHT", 8, 0)
-  E.note:SetText(NOTE)
+  E.toReserve = K.Button(body, "To reserve", 80, function() M.Safe(movePicked, "reserve") end)
+  E.takeOut = K.Button(body, "Take out", 70, function() M.Safe(movePicked, "out") end)
+  E.cancel = K.Button(body, "Cancel", 60, function()
+    sel = nil
+    redraw()
+  end)
+  E.people = buildPeople(body)
 end
 
-local PARTS = { "title", "detail", "name", "size", "raid", "add", "addButton", "discard", "make", "hint", "publish",
-  "note" }
+local PARTS = { "title", "detail", "edit", "delete", "back", "name", "raid", "discard", "status", "warn", "note", "publish",
+  "mine", "theirs", "make", "hint", "toReserve", "takeOut", "cancel", "addSignups", "addRaid", "copy", "post" }
 
 local function showOnly(card, list)
   local on = {}
   for _, k in ipairs(list) do on[k] = true end
   for _, k in ipairs(PARTS) do E[k]:SetShown(on[k] or false) end
+  for _, b in ipairs(E.sizes) do b:SetShown(on.sizes or false) end
   ns.DrawLineup(card, nil)
 end
 
 local function gone(card)
   showOnly(card, { "title" })
+  at(E.title, 12, 12)
   E.title:SetText(GONE)
 end
 
-local function drawHeld(card, view, rows, L)
+local function drawHeld(card, view, L)
   local held
   for _, l in ipairs(view.lineups or {}) do if l.key == open.id then held = l end end
   if not held then return gone(card) end
-  showOnly(card, { "title", "detail" })
+  local parts = { "title", "detail" }
+  if officer() then
+    for _, k in ipairs({ "edit", "delete", "copy", "post" }) do parts[#parts + 1] = k end
+    if E.err then
+      parts[#parts + 1] = "warn"
+      E.warn:ClearAllPoints()
+      E.warn:SetPoint("BOTTOMLEFT", 12, 34)
+      E.warn:SetWidth(L.viewW - 24)
+      E.warn:SetText(esc(E.err))
+    end
+  end
+  showOnly(card, parts)
+  at(E.title, 12, 12)
   E.title:SetText(esc(held.name))
   local ev = linked(view, held.event)
   local detail = tostring(held.size or "?") .. " players"
@@ -397,21 +971,57 @@ local function drawHeld(card, view, rows, L)
   local lineup = view.lineupOf and view.lineupOf[held.key]
   if not lineup then detail = detail .. "\n" .. ARRIVING end
   E.detail:SetText(detail)
-  if lineup then ns.DrawLineup(card, lineup, L, 52, { rows = rows }) end
+  if lineup then
+    local P = ns.RosterPeople()
+    ns.DrawLineup(card, lineup, L, 52, { rows = P.rows, marked = P.marked })
+  end
 end
 
-local function drawControls(view)
-  E.size:SetText(tostring(tonumber(curSize()) or "?") .. " players")
+-- The controls the editor and the form share: the lit size, the raid button's text, and the right-hand buttons'
+-- places on a card W wide.
+local function drawControls(view, W)
+  for i, n in ipairs(SIZES) do lit(E.sizes[i], curSize() == n) end
   local id = curEvent()
   local ev = linked(view, id)
   E.raid:SetText(ev and esc(ev.title) or (id and "Linked raid" or "No raid"))
-  paintStatus()
+  at(E.discard, W - 12 - 70, 9)
+  at(E.publish, W - 12 - 76, 35)
+  at(E.mine, W - 12 - 76 - 6 - 136, 35)
+  at(E.theirs, W - 12 - 76 - 6 - 136 - 6 - 96, 35)
+  at(E.make, W - 12 - 100, 35)
+  at(E.addRaid, W - 12 - 76 - 6 - 92, 35)
+  at(E.addSignups, W - 12 - 76 - 6 - 92 - 6 - 96, 35)
+end
+
+-- The bar at (x, y), w wide: an error in orange, else "Picked: <name>" with its buttons, else the hint.
+local function drawBar(x, y, w, hint, strong)
+  local picked = sel ~= nil and not E.err
+  E.toReserve:SetShown(picked)
+  E.takeOut:SetShown(picked)
+  E.cancel:SetShown(picked)
+  at(E.hint, x, y + 6)
+  if E.err then
+    E.hint:SetWidth(w)
+    E.hint:SetText(esc(E.err))
+    color(E.hint, ns.ORANGE)
+  elseif picked then
+    E.hint:SetWidth(math.max(1, w - 222))
+    E.hint:SetText("Picked: " .. esc(sel.name))
+    color(E.hint, ns.WHITE)
+    at(E.toReserve, x + w - 60 - 4 - 70 - 4 - 80, y)
+    at(E.takeOut, x + w - 60 - 4 - 70, y)
+    at(E.cancel, x + w - 60, y)
+  else
+    E.hint:SetWidth(w)
+    E.hint:SetText(hint)
+    color(E.hint, strong and ns.WHITE or ns.GREY)
+  end
 end
 
 -- A cheap shape check of a saved draft (security f2): groups a table of at most 8 tables, reserve a table, every
 -- seat false or a table with a string name.
 local function readable(d)
-  if type(d.groups) ~= "table" or type(d.reserve) ~= "table" then return false end
+  if type(d.name) ~= "string" or type(d.groups) ~= "table" or type(d.reserve) ~= "table" then return false end
   local n = 0
   for _, grp in pairs(d.groups) do
     n = n + 1
@@ -421,25 +1031,30 @@ local function readable(d)
       if x and not (type(x) == "table" and type(x.name) == "string") then return false end
     end
   end
-  for _, x in pairs(d.reserve) do
-    if not (type(x) == "table" and type(x.name) == "string") then return false end
+  if d.reserve[R.MAX_RESERVE + 1] ~= nil then return false end
+  for i = 1, R.MAX_RESERVE do
+    local x = d.reserve[i]
+    if x ~= nil and not (type(x) == "table" and type(x.name) == "string") then return false end
   end
   return true
 end
 
-local function draw(card, view, rows, t, L)
-  L = L or ns.Layout()
-  local IW = L.viewW - 24
-  for _, k in ipairs({ "title", "detail", "hint" }) do E[k]:SetWidth(IW) end
+-- Draws the card on a layout whose viewW is the card's width; answers the open draft when the draft editor is what
+-- it drew.
+local function drawCard(card, view, L)
+  local W = L.viewW
+  local IW = W - 24
+  for _, k in ipairs({ "title", "detail" }) do E[k]:SetWidth(IW) end
   if not open then return gone(card) end
-  if open.kind == "held" then return drawHeld(card, view, rows, L) end
+  if open.kind == "held" then return drawHeld(card, view, L) end
   if not officer() then
     open = nil
     return gone(card)
   end
   if open.kind == "new" then
-    showOnly(card, { "name", "size", "raid", "make", "hint" })
-    drawControls(view)
+    showOnly(card, { "back", "name", "sizes", "raid", "make", "hint" })
+    drawControls(view, W)
+    drawBar(12, 34, IW - 110, FORM_HINT)
     return
   end
   local d = current()
@@ -448,17 +1063,98 @@ local function draw(card, view, rows, t, L)
     return gone(card)
   end
   if not readable(d) then
-    showOnly(card, { "title", "discard" })
+    showOnly(card, { "title", "discard", "back" })
     E.title:SetText(UNREADABLE)
+    at(E.title, 122, 14)
+    E.title:SetWidth(math.max(1, W - 122 - 12 - 70 - 8))
+    at(E.discard, W - 12 - 70, 9)
     return
   end
-  showOnly(card, { "name", "size", "raid", "add", "addButton", "discard", "hint", "publish", "note" })
+  at(E.title, 12, 12)
+  local parts = { "back", "name", "sizes", "raid", "discard", "hint", "publish" }
+  local c = conflictOf(d)
+  local textW = IW - 76 - 8 - 92 - 6 - 96 - 6
+  if c then
+    for _, k in ipairs({ "warn", "mine", "theirs" }) do parts[#parts + 1] = k end
+    textW = IW - 76 - 6 - 136 - 6 - 96 - 8
+    at(E.warn, 12, 40)
+    E.warn:SetWidth(textW)
+    E.warn:SetText(warnText(c))
+  elseif noted and noted.key == open.id then
+    for _, k in ipairs({ "note", "addSignups", "addRaid" }) do parts[#parts + 1] = k end
+    E.note:SetWidth(textW)
+    E.note:SetText(noted.text)
+  else
+    for _, k in ipairs({ "status", "addSignups", "addRaid" }) do parts[#parts + 1] = k end
+    E.status:SetWidth(textW)
+    E.status:SetText(d.base and "Draft of a published roster" or "Draft \194\183 not published")
+    color(E.status, ns.GREY)
+  end
+  showOnly(card, parts)
   local focused = E.name.HasFocus and E.name:HasFocus()
   if not focused then E.name:SetText(d.name or "") end
-  drawControls(view)
-  ns.DrawLineup(card, d, L, 82, { rows = rows, edit = true, selected = sel,
-    onSeat = function(place, button, mouseButton) M.Safe(onSeat, place, button, mouseButton) end })
+  drawControls(view, W)
+  -- the groups on the left, the guild list on the right; the seat rows grow with the card's height
+  local GW = IW - LIST_W - 8
+  local bodyH = L.cardH - TOP - 6
+  local groups = math.min(#d.groups, 8)
+  local least = ns.GroupsLayout(groups, GW, true, { seatH = 12, below = BAR_H })
+  local seatH = math.max(12, math.min(21, 12 + math.floor((bodyH - least.h) / (5 * least.bands))))
+  local G = ns.GroupsLayout(groups, GW, true, { seatH = seatH, below = BAR_H })
+  local P = ns.RosterPeople()
+  local words = {}
+  for _, k in ipairs(R.ClassCounts(d, { keyFn = keyOf, rows = P.rows })) do words[#words + 1] = k.short .. " " .. k.n end
+  ns.DrawLineup(card, d, { viewW = GW + 24 }, TOP, { rows = P.rows, marked = P.marked, edit = true,
+    selected = sel and R.Find(d, sel.key, keyOf) or nil, seatH = seatH, below = BAR_H,
+    count = R.SeatedLine(d), classes = table.concat(words, "  "),
+    onSeat = function(place, button, mouseButton) M.Safe(onSeat, place, button, mouseButton) end,
+    onRole = function(place, field)
+      if open then edit(function(dd) return R.Cycle(dd, place, field) end, open.id)() end
+    end,
+    drag = { start = dragStart, stop = dragStop, cancel = dragCancel } })
+  drawBar(12, TOP + G.yBelow, GW, E.said and esc(E.said) or HINT, E.said ~= nil)
+  E.peopleAt = { x = 12 + GW + 8, y = TOP, h = bodyH }
+  return d
+end
+
+-- The card's place on the page: over the raid list, at the page's full width, while a draft or the New roster form
+-- is open (wide); beside the raid list otherwise. Where the page itself gives the full width (L.wide) nothing is
+-- placed here. Answers the card's width.
+local function placeCard(card, L, wide)
+  if L.wide then
+    E.cover:Hide()
+    return L.viewW
+  end
+  local W = wide and (L.listW + L.gap + L.viewW) or L.viewW
+  card:ClearAllPoints()
+  card:SetPoint("TOPLEFT", wide and 0 or (L.listW + L.gap), -38)
+  card:SetSize(W, L.cardH)
+  if rawget(E, "level") == nil then E.level = tonumber(card:GetFrameLevel()) or 0 end
+  card:SetFrameLevel(E.level + (wide and 50 or 0)) -- above the raid list it covers
+  card:EnableMouse(wide) -- a click between the pieces does not reach the raid list under the card
+  E.cover:SetShown(wide)
+  return W
+end
+
+-- True while the card wants the page's full width: an officer's draft or the New roster form is open.
+local function wide()
+  return (open ~= nil and open.kind ~= "held" and officer()) and true or false
+end
+
+-- The card, then the guild list beside the groups: shown only while the draft editor shows. While a drag runs nothing
+-- is drawn: a redraw hides and re-shows the seats and reuses the list's rows, and the game may send no OnDragStop to
+-- a frame that was hidden under the drag. The drop, a miss or a cancelled drag draws the card again.
+local function draw(card, view, _, _, L)
+  if drag then return end
+  L = L or ns.Layout()
+  local W = placeCard(card, L, wide())
+  local EL = setmetatable({ viewW = W }, { __index = L })
+  E.layout = EL
+  local d = drawCard(card, view, EL)
+  if not d then sel = nil end
+  local at2 = E.peopleAt
+  drawPeople(d, d and at2.x, d and at2.y, d and at2.h)
 end
 
 -- No officers field (D2): a held roster opens for everyone; draw keeps drafts to officers.
-ns.Cards.roster = { build = build, draw = draw }
+ns.Cards.roster = { build = build, draw = draw, wide = wide }

@@ -1,11 +1,11 @@
 local _, ns = ...
 if not ns.M then return end
 
--- The chosen raid (right card, plan Task 4): the raid banner with the title on a shade, the team square and line,
--- "You" plus the status pill, the read-only Raid-Helper link box, the soft-reserve row with Share (only with ev.sr),
--- the role counts strip and the kinds line; under them the people panel (ns.DrawSignups, Signups.lua). With nothing
--- chosen: the empty state (d634, f4743). Everything is drawn on card.body. Every cell from the string goes through
--- ns.Escape; colours are set with SetTextColor / SetVertexColor, never as an inline code.
+-- The chosen raid (right card, plan Task 4): the raid banner with the title on a shade, the team square and line, "You"
+-- plus the status pill, the link box, the soft-reserve row with Share (only with ev.sr), the role counts strip and the
+-- kinds line; under them the people panel (ns.DrawSignups). With nothing chosen: the empty state (d634, f4743). On
+-- Tonight, Notes and Loot (wave 4) a one-line title row replaces the banner. Everything is drawn on card.body. Every
+-- cell from the string goes through ns.Escape; colours are set with SetTextColor / SetVertexColor, never inline.
 
 local M = ns.M
 local K = M.Kit
@@ -16,25 +16,33 @@ local SHADE_H = 56
 local KINDS = { "primary", "late", "tentative", "bench", "absence" }
 -- The counts strip's cells: the count key, the label, the role icon's atlas suffix.
 local CELLS = { { "T", "Tanks", "tank" }, { "H", "Healers", "heal" }, { "M", "Melee", "dps" }, { "R", "Ranged", "dps" } }
--- The tabs under the team line (S9 L1, plan Task 3): key and label (a string, or a function of the chosen raid). The
--- chosen key is ns.PageState.tab, kept across raids and redraws. Ready (S9 L2) is last and shows only on a raid that is
--- tonight (ns.Tonight); a chosen "ready" draws as Sign-ups on any other raid. Groups, Loot and Notes (F1, o50) come
--- after Ready, each shown only when ns[show](ev) answers exactly true and drawn by ns[draw] (the ns.DrawPulls shape,
--- the whole view fifth, o53); every owner delegate is looked up at call time and runs under M.Safe on its own. A chosen
--- tab that is not shown draws as Sign-ups.
+-- The tabs (wave 4 order): key and label. The chosen key is ns.PageState.tab (ns.ShowTab), kept across raids; one that
+-- is not shown draws as Sign-ups. Tonight shows only on tonight's raid (ns.Tonight): ticket 57's slot (ns.DrawTonight)
+-- over the Ready check (ns.DrawReady). An owner tab shows only when ns[show](ev) is exactly true and is drawn by
+-- ns[draw] (the ns.DrawPulls shape, the whole view fifth); Loot draws ns[run] instead for whoever runs the loot
+-- (ns[wants](ev) exactly true) unless the part is "log" (ns.LootPart). Every owner delegate is looked up at call time
+-- and runs under M.Safe on its own. compact: the one-line title row replaces the banner on that tab (every tab but
+-- Sign-ups, #137, so the header changes once: between the raid's front page and its other tabs).
 local TABS = {
   { key = "signups", text = function(ev) return "Sign-ups (" .. #(ev and ev.signups or {}) .. ")" end },
-  { key = "pulls", text = "Pulls" },
-  { key = "ready", text = "Ready", tonight = true },
-  { key = "groups", text = "Groups", show = "ShowGroups", draw = "DrawGroups" },
-  { key = "loot", text = "Loot", show = "ShowLoot", draw = "DrawLoot" },
-  { key = "notes", text = "Notes", show = "ShowNotes", draw = "DrawNotes" },
-}
+  { key = "groups", text = "Roster", show = "ShowGroups", draw = "DrawGroups", compact = true },
+  { key = "tonight", text = "Tonight", tonight = true, compact = true },
+  { key = "notes", text = "Notes", show = "ShowNotes", draw = "DrawNotes", compact = true },
+  { key = "loot", text = "Loot", show = "ShowLoot", draw = "DrawLoot", run = "DrawLootRun", wants = "WantLootTab",
+    compact = true },
+  { key = "pulls", text = "Pulls", compact = true } }
 -- The "You tonight" line's cells, in this order; each owner answers a string, or nil when the raid is not relevant.
 local YOU = { "YouGroup", "YouJobs", "YouReserves", "YouWish" }
 local TAB_H = 32 -- Kit.Tabs' holder height; the plain-button row takes the same room
 -- The Sign-ups tab's own parts on the card, hidden while the Pulls tab is chosen.
 local SIGNUP_PARTS = { "linkLabel", "link", "srLabel", "sr", "share", "strip", "kinds" }
+-- The one-line title row of a compact tab: its y and height (the tabs sit 2 under it, so a body starts at 66), and the
+-- room kept at its right for "You" and the short status pill.
+local ROW_Y, ROW_H, PILL_ROOM = 10, 22, 130
+-- The Tonight tab: the height the Ready check keeps when ns.ReadyRoom gives none, and the gap (with a rule in it)
+-- between ticket 57's slot and the Ready check.
+local READY_ROOM, SLOT_GAP = 128, 9
+local RUNS = "You run the loot" -- the title row's pill on the Loot tab while ns.RunsLoot(ev) is exactly true
 
 local function tabText(tab, ev)
   if type(tab.text) == "function" then return tab.text(ev) end
@@ -58,10 +66,26 @@ local function safe(fn, ...)
   return nil
 end
 
--- Hides every delegate tab's body: ns[draw](card, nil).
+-- Hides every delegate tab's body: ns[draw](card, nil), and ns[run](card, nil) where the tab has one.
 local function hideDelegates(card)
   for _, tab in ipairs(TABS) do
     if tab.draw then safe(ns[tab.draw], card, nil) end
+    if tab.run then safe(ns[tab.run], card, nil) end
+  end
+end
+
+-- One delegate tab's body (ev nil hides it). A tab with a run delegate (Loot, ticket 60's window) draws that one while
+-- ns[wants](ev) is exactly true and the part is not "log"; the one not drawn gets (card, nil).
+local function drawDelegate(tab, card, ev, L, y, view)
+  if not tab.run then return safe(ns[tab.draw], card, ev, L, y, view) end
+  local run = ev ~= nil and type(ns[tab.run]) == "function" and safe(ns[tab.wants], ev) == true
+    and ns.PageState.lootPart ~= "log"
+  if run then
+    safe(ns[tab.draw], card, nil)
+    safe(ns[tab.run], card, ev, L, y, view)
+  else
+    safe(ns[tab.run], card, nil)
+    safe(ns[tab.draw], card, ev, L, y, view)
   end
 end
 
@@ -145,6 +169,15 @@ function ns.BuildView(card)
     V.shade:SetColorTexture(C.pillBg[1], C.pillBg[2], C.pillBg[3], C.pillBg[4])
   end
   V.title = ns.Label(body, T.large)
+  -- the title in the one-line row of a compact tab (not in V.top: only a compact tab shows it)
+  V.rowTitle = ns.Label(body, T.large)
+  V.rowTitle:SetWordWrap(false)
+  V.rowTitle:Hide()
+  -- the Tonight tab: ticket 57's slot and the rule between it and the Ready check
+  V.slot = CreateFrame("Frame", nil, body)
+  V.slot:Hide()
+  V.slotRule = K.Divider(body)
+  if V.slotRule then V.slotRule:Hide() end
   V.square = body:CreateTexture(nil, "ARTWORK")
   V.square:SetTexture("Interface\\Buttons\\WHITE8x8")
   V.square:SetSize(8, 8)
@@ -211,7 +244,7 @@ end
 -- Each tab shown or hidden (shown[key]), and the shown ones chained left to right with no gap. A kit gap: Kit.Tabs
 -- anchors each tab on the previous one once, at build (GuildSync/Kit.lua:701-702, :723), and has no piece to hide a
 -- middle tab, so the shown tabs are anchored again here on every draw with the kit's own points. The fallback row
--- puts the n-th shown button at 12 + (n - 1) * 104. With only Sign-ups, Pulls and Ready the points equal the build's.
+-- puts the n-th shown button at 12 + (n - 1) * 104. With every tab shown the points equal the build's.
 -- A strip that would pass the inner width (inner = viewW - 24) shares it evenly (o72): each kit tab gets
 -- floor((inner - 4 - 2 * (n - 1)) / n) and its label that width less the template's side padding, and each fallback
 -- button floor((inner - 4 * (n - 1)) / n), stepping by w + 4. A strip that fits keeps the template's widths (the kit
@@ -257,7 +290,7 @@ local function reanchorTabs(V, shown, y, inner)
   end
 end
 
--- The tabs at y (the team line's y + 22, or 18 more under "You tonight") on every draw: the holder re-anchored (a
+-- The tabs at y (under the banner, or under a compact tab's title row) on every draw: the holder re-anchored (a
 -- resize moves the banner), each label set (the Sign-ups count changes), the holder hidden and shown so the template
 -- re-sizes the tabs to their text (f9), the chosen tab selected, then the shown tabs re-anchored. Kit's Select runs no
 -- onSelect, so this never redraws.
@@ -287,6 +320,7 @@ end
 -- banner, "Pick a raid on the left", its Tonight/Next line and the Discord sentence; with no raid only the sentence.
 local function drawEmpty(V, view, t, L)
   for _, f in ipairs(V.top) do f:Hide() end
+  V.rowTitle:Hide()
   local nx
   for _, e in ipairs(view.events) do
     if (tonumber(e.finish or e.start) or 0) > t then nx = e break end
@@ -354,27 +388,26 @@ local function drawStrip(V, ev, IW, y)
   return y + 52
 end
 
-function ns.DrawView(card, ev, view, rows, t, layout)
-  local V = card.view
-  if not V then return end
-  local L = layout or ns.Layout()
-  V.pick:Hide()
-  V.nextLine:Hide()
-  V.discord:Hide()
-  if V.art.SetDesaturated then V.art:SetDesaturated(false) end
-  V.art:SetVertexColor(ns.WHITE[1], ns.WHITE[2], ns.WHITE[3])
-  if not ev then
-    -- nothing chosen, or the chosen raid dropped out of the data (f4756): the people panel and its bar hide
-    if ns.DrawSignups then ns.DrawSignups(card, nil, view, rows, t, L) end
-    if ns.DrawPulls then ns.DrawPulls(card, nil) end
-    if ns.DrawReady then ns.DrawReady(card, nil) end
-    hideDelegates(card)
-    V.tonight:Hide()
-    return drawEmpty(V, view, t, L)
+-- The status pill at the right of the line at y, "You" before it; short: the list rows' short words. says (the Loot
+-- tab for whoever runs the loot, RUNS) takes the place of both: a gold pill, or the "You" label's text with no pill.
+local function drawPill(V, ev, y, short, says)
+  V.you:SetText(says or "You")
+  if V.pill then
+    if says then K.SetPill(V.pill, says, "gold") else K.SetPill(V.pill, ns.StatusPill(ev, ns.MyKey(), short)) end
+    at(V.pill, -12, -(y - 2), "TOPRIGHT")
+    V.you:ClearAllPoints()
+    V.you:SetPoint("RIGHT", V.pill, "LEFT", -6, 0)
+    if says then V.you:Hide() end
+  else
+    at(V.you, -12, -y, "TOPRIGHT")
   end
-  for _, f in ipairs(V.top) do f:Show() end
-  local W, BH = L.viewW, L.banner
-  local IW = W - 24
+end
+
+-- The banner of Sign-ups, Roster and Pulls: the raid art with the title on its shade, the team line with the status
+-- pill, and "You tonight" (the cells that answer a string, each escaped; no cell, no line and no height) -> the y
+-- under them.
+local function drawBanner(V, ev, W, BH)
+  V.rowTitle:Hide()
   at(V.art, 3, -3)
   local art = ns.DrawArt(V.art, ns.ArtFor(ev.title), W - 6, BH)
   at(V.shade, 3, -(3 + BH - SHADE_H))
@@ -394,16 +427,8 @@ function ns.DrawView(card, ev, view, rows, t, layout)
   V.team:SetWidth(W - 214)
   V.team:SetText(esc(ev.team) .. " \194\183 " .. ns.When("%a %d %b %H:%M", ev.start or 0) .. " to "
     .. ns.When("%H:%M", ev.finish or ev.start or 0))
-  if V.pill then
-    K.SetPill(V.pill, ns.StatusPill(ev, ns.MyKey(), false))
-    at(V.pill, -12, -(y - 2), "TOPRIGHT")
-    V.you:ClearAllPoints()
-    V.you:SetPoint("RIGHT", V.pill, "LEFT", -6, 0)
-  else
-    at(V.you, -12, -y, "TOPRIGHT")
-  end
+  drawPill(V, ev, y, false)
   y = y + 22
-  -- "You tonight": the cells that answer a string, each escaped; no cell, no line and no height
   local cells = {}
   for _, name in ipairs(YOU) do
     local s = safe(ns[name], ev)
@@ -411,13 +436,110 @@ function ns.DrawView(card, ev, view, rows, t, layout)
   end
   if #cells > 0 then
     at(V.tonight, 12, -y)
-    V.tonight:SetWidth(IW)
+    V.tonight:SetWidth(W - 24)
     V.tonight:SetText("You tonight: " .. table.concat(cells, " \194\183 "))
     V.tonight:Show()
     y = y + 18
   else
     V.tonight:Hide()
   end
+  return y
+end
+
+-- The one-line title row of a compact tab (Tonight, Notes, Loot; wave 4): the title (its measured width, at most 60%
+-- of the row less the pill's room; that cap when the client cannot measure), the team square, the team with the time
+-- ("tonight 20:00 to 23:00" on tonight's raid), "You" and the short status pill. No art, no "You tonight" line.
+-- -> the y under it (34).
+local function drawTitleRow(V, ev, W, tonight, says)
+  V.art:Hide()
+  V.shade:Hide()
+  V.title:Hide()
+  V.tonight:Hide()
+  local cap = math.max(60, math.floor((W - 24 - PILL_ROOM) * 0.6))
+  V.rowTitle:SetText(esc(ev.title))
+  local tw = V.rowTitle.GetUnboundedStringWidth and V.rowTitle:GetUnboundedStringWidth() or V.rowTitle:GetStringWidth()
+  if type(tw) == "number" and tw > 0 then tw = math.min(math.ceil(tw), cap) else tw = cap end
+  at(V.rowTitle, 12, -ROW_Y)
+  V.rowTitle:SetWidth(tw)
+  V.rowTitle:Show()
+  local x = 12 + tw + 8
+  local slot = ns.SLOT[tonumber(ev.colour) or 0]
+  if slot then
+    at(V.square, x, -(ROW_Y + 6))
+    V.square:SetVertexColor(slot[1], slot[2], slot[3])
+    x = x + 14
+  else
+    V.square:Hide()
+  end
+  at(V.team, x, -(ROW_Y + 3))
+  V.team:SetWidth(math.max(1, W - 12 - PILL_ROOM - x))
+  local when = tonight and ("tonight " .. ns.When("%H:%M", ev.start or 0)) or ns.When("%a %d %b %H:%M", ev.start or 0)
+  V.team:SetText(esc(ev.team) .. " \194\183 " .. when .. " to " .. ns.When("%H:%M", ev.finish or ev.start or 0))
+  drawPill(V, ev, ROW_Y + 3, true, says)
+  return ROW_Y + ROW_H + 2
+end
+
+-- The Tonight tab's body from y (ev nil hides it): ticket 57's slot, then the Ready check. The slot is a frame on the
+-- card at (12, -y), the inner width wide; before ns.DrawTonight(slot, ev, L, view) runs its height is the most 57 may
+-- use (the tab less the Ready check's room, ns.ReadyRoom, and SLOT_GAP). The height 57 answers (a number above 0, cut
+-- to that maximum) sizes the slot, and the Ready check starts SLOT_GAP under it with a rule between; any other
+-- answer, a throw or no function hides the slot and the Ready check starts at y. (slot, nil) on every other draw.
+local function drawTonight(card, V, ev, L, y, view)
+  if not ev then
+    safe(ns.DrawTonight, V.slot, nil)
+    V.slot:Hide()
+    if V.slotRule then V.slotRule:Hide() end
+    if ns.DrawReady then ns.DrawReady(card, nil) end
+    return
+  end
+  local IW = L.viewW - 24
+  local room = safe(ns.ReadyRoom)
+  if type(room) ~= "number" then room = READY_ROOM end
+  local max = math.max(0, L.cardH - 6 - y - room - SLOT_GAP)
+  at(V.slot, 12, -y)
+  V.slot:SetSize(IW, math.max(1, max))
+  V.slot:Show()
+  local h = safe(ns.DrawTonight, V.slot, ev, L, view)
+  if type(h) ~= "number" or not (h > 0) then h = 0 end
+  h = math.min(h, max)
+  local top = y
+  if h > 0 then
+    V.slot:SetHeight(h)
+    if V.slotRule then
+      at(V.slotRule, 12, -(y + h + 4))
+      V.slotRule:SetWidth(IW)
+      V.slotRule:Show()
+    end
+    top = y + h + SLOT_GAP
+  else
+    V.slot:Hide()
+    if V.slotRule then V.slotRule:Hide() end
+  end
+  if ns.DrawReady then ns.DrawReady(card, ev, L, top, view.events) end
+end
+
+function ns.DrawView(card, ev, view, rows, t, layout)
+  local V = card.view
+  if not V then return end
+  local L = layout or ns.Layout()
+  V.pick:Hide()
+  V.nextLine:Hide()
+  V.discord:Hide()
+  if V.art.SetDesaturated then V.art:SetDesaturated(false) end
+  V.art:SetVertexColor(ns.WHITE[1], ns.WHITE[2], ns.WHITE[3])
+  if not ev then
+    -- nothing chosen, or the chosen raid dropped out of the data (f4756): the people panel and its bar hide
+    if ns.DrawSignups then ns.DrawSignups(card, nil, view, rows, t, L) end
+    if ns.DrawPulls then ns.DrawPulls(card, nil) end
+    drawTonight(card, V, nil)
+    hideDelegates(card)
+    V.tonight:Hide()
+    return drawEmpty(V, view, t, L)
+  end
+  for _, f in ipairs(V.top) do f:Show() end
+  local W, BH = L.viewW, L.banner
+  local IW = W - 24
+  -- the tabs that show and the one drawn ("ready" was the Ready tab's key before wave 4: it draws Tonight)
   local on = ns.Tonight(ev, t, date) and true or false
   local shown = {}
   for _, tab in ipairs(TABS) do
@@ -428,7 +550,16 @@ function ns.DrawView(card, ev, view, rows, t, layout)
     end
   end
   local chosen = ns.PageState.tab or "signups"
+  if chosen == "ready" then chosen = "tonight" end
   if not shown[chosen] then chosen = "signups" end
+  local compact = false
+  for _, tab in ipairs(TABS) do
+    if tab.key == chosen then compact = tab.compact == true end
+  end
+  -- the Loot tab's pill for whoever runs the loot (ticket 60's ns.RunsLoot(ev), exactly true)
+  local says = (chosen == "loot" and safe(ns.RunsLoot, ev) == true) and RUNS or nil
+  local y
+  if compact then y = drawTitleRow(V, ev, W, on, says) else y = drawBanner(V, ev, W, BH) end
   y = y + drawTabs(V, ev, y, chosen, shown, IW)
   if chosen ~= "signups" then
     -- the sign-up parts hide; the people panel and its bar hide through DrawSignups' own nil path
@@ -437,15 +568,14 @@ function ns.DrawView(card, ev, view, rows, t, layout)
     end
     if ns.DrawSignups then ns.DrawSignups(card, nil, view, rows, t, L) end
     local pulls = chosen == "pulls" and ev or nil
-    local ready = chosen == "ready" and ev or nil
     if ns.DrawPulls then ns.DrawPulls(card, pulls, L, y, view.events) end
-    if ns.DrawReady then ns.DrawReady(card, ready, L, y, view.events) end
+    drawTonight(card, V, chosen == "tonight" and ev or nil, L, y, view)
     for _, tab in ipairs(TABS) do
-      if tab.draw then safe(ns[tab.draw], card, tab.key == chosen and ev or nil, L, y, view) end
+      if tab.draw then drawDelegate(tab, card, tab.key == chosen and ev or nil, L, y, view) end
     end
     return
   end
-  if ns.DrawReady then ns.DrawReady(card, nil) end
+  drawTonight(card, V, nil)
   if ns.DrawPulls then ns.DrawPulls(card, nil) end
   hideDelegates(card)
   at(V.linkLabel, 12, -(y + 6))

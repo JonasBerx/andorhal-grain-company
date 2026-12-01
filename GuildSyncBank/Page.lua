@@ -375,25 +375,20 @@ local function choose(page, id)
   M.RefreshPage()
 end
 
--- d781 (V1): with the full roster read and no officer but me online, the age of the newest `at` among the held
--- officer-domain records; nil otherwise, in the demo and with no such record.
+-- d781 (V1), issue #149: the hub's last-heard line (GuildSync.Comm.LastHeard, the Notice Board's wording) over the
+-- officer domains: while no officer record arrived from another client this session, the newest rev held (a rev is
+-- minted from the write time); nil once one arrived, with no officer record held, in the demo and below API 12.
 local OFFICER_DOMAINS = { "bank", "bank_q", "bank_a" }
 local function staleLine(data)
-  if data.isDemo then return nil end
-  local rows, partial, _, known = GuildSync.Comm.Roster()
-  if not known or partial then return nil end
-  local me = GuildSync.Comm.MyKey()
-  for key, row in pairs(rows) do
-    if key ~= me and row.online and GuildSync.Comm.IsOfficer(key) then return nil end
-  end
-  local records, newest = ns.Store.All() or {}, nil
+  if data.isDemo or not GuildSync.Comm.LastHeard then return nil end
+  local newest
   for _, dom in ipairs(OFFICER_DOMAINS) do
-    for _, rec in pairs(records[dom] or {}) do
-      if type(rec) == "table" and type(rec.at) == "number" and (newest == nil or rec.at > newest) then newest = rec.at end
-    end
+    local h = GuildSync.Comm.LastHeard(dom)
+    if h.heardThisSession then return nil end
+    if type(h.rev) == "number" and (newest == nil or h.rev > newest) then newest = h.rev end
   end
   if not newest then return nil end
-  return "No officer online: saved data from " .. ns.Cards.Ago(data.now, newest)
+  return "No officer heard this session; last officer update " .. ns.Cards.Ago(data.now, newest) .. "."
 end
 
 -- M.Kit.Tabs over every ns.TABS entry (all loaded by now), else 0.1's buttons; one holder per tab under the 32-tall

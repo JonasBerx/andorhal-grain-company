@@ -1,17 +1,57 @@
 local _, ns = ...
 if not ns.M then return end
--- InvitesView.lua: ticket 57 (stages 1, 4). The Tonight section at the top of the Sign-ups panel (ns.DrawInviteLists,
--- drawn only through the panel's P.draw helpers) and the summary in the Groups tab's slot (ns.DrawInvites). Nothing
--- acts without a click: Invite, Whisper, Copy missing and the source switch run only from OnClick, each through a
--- function looked up on ns at click time (Tools.lua holds the acting side, InviteRules.lua the rules).
+-- InvitesView.lua: ticket 57 (stages 1, 3, 4, 5, 6; wave 4). The Tonight tab's slot (ns.DrawTonight: the three-step
+-- strip, the Invite section, the status line and the Groups row, sized to the slot's height), the session's "all
+-- lists" choice (ns.AllLists / ns.SetAllLists, memory only), the Tonight section at the top of the Sign-ups panel
+-- (ns.DrawInviteLists, drawn only through the panel's P.draw helpers; with the Tonight tab only while the choice is
+-- on) and the summary in the Groups tab's slot (ns.DrawInvites, whose Invites button opens the Tonight tab). The
+-- Tonight section also shows each row's invite result (declined, in another group, not found; ns.InviteResult), and,
+-- only while the keyword option is on (ns.KeywordState), the Keyword and Announce buttons, the gold ON line and the
+-- "Asked for an invite" list; with a function missing there is no mark and no keyword row.
+-- Nothing acts without a click: Invite, Invite next, Whisper, Copy missing, Sort groups, Keyword, Announce and the
+-- source switch run only from OnClick, each through a function looked up on ns at click time (Tools.lua holds the
+-- acting side, including the one exception, a keyword whisper's invite while the switch is on; InviteRules.lua the
+-- rules).
 
 local M = ns.M
 local K = M.Kit
 local T = K.Tokens.text -- a text role is read in a function only (made on the first read)
 local STALE = "In combat, last read: "
 local NONE = "In combat: the group is read after the fight."
+local GONE = "This raid is no longer in the list: nothing was moved." -- a Sort groups click whose raid dropped out
+local GONE_KW = "This raid is no longer in the list: nothing was switched." -- a Keyword or Announce click, the same
+-- A result of this session's invites (ns.InviteResult) as the row's mark.
+local MARK = { declined = "declined", busy = "in another group", notfound = "not found" }
+-- The Tonight tab's slot (plan revision 4, Layout): heights, the two width sets (wide from 412) and its lines.
+local LINE_H, BASE_H, ROW_P = 63, 96, 24 -- the line form's answer; strip, heading, bar and status; one row
+local NARROW = { source = 92, copy = 84, invite = 84, all = 54, name = 84 }
+local WIDE = { source = 110, copy = 100, invite = 100, all = 70, name = 104 }
+local GONE_DONE = "This raid is no longer in the list: nothing was done." -- a Tonight tab click, the same
+local NO_READ = "In combat: read after the fight"
+local NOBODY = "Nobody is invited, offline or a stand-in online."
+local STEPS = { "Invite", "Sort groups", "Ready check" }
+local SEP = " \194\183 "
 
 local function noPipes(s) return (string.gsub(tostring(s or ""), "|", "")) end
+
+-- The session's "all lists" choice: the Sign-ups tab shows its Tonight section and bar while it is on. Never saved.
+local allLists = false
+function ns.AllLists() return allLists end
+function ns.SetAllLists(on) allLists = (on == true) end
+
+-- A Whisper row's words for the raid titled title (already without pipes): signed up, else on the roster.
+local function invitedWords(title, signed)
+  return "Raid tonight: " .. title .. (signed and ". You are signed up: an invite is on its way, or whisper me."
+    or ". You are on the roster: an invite is on its way, or whisper me.")
+end
+
+-- A row's result mark (ns.InviteResult) and "(no sign-up)", or nil.
+local function noSignup(w)
+  local result = type(ns.InviteResult) == "function" and ns.InviteResult or nil
+  local mark = result and w.key ~= nil and MARK[result(w.key)] or nil
+  if mark then return w.nosignup and (mark .. " (no sign-up)") or mark end
+  return w.nosignup and "(no sign-up)" or nil
+end
 
 -- The summary line of st: "In combat, last read: " before a stale read; the combat line when there is no read.
 local function lineOf(st)
@@ -30,6 +70,22 @@ local function roleOf(w)
 end
 
 local function hasLineup(ev) return type(ev.lineup) == "table" and type(ev.lineup.groups) == "table" end
+
+-- The record for ev as the store holds it now (ns.View(), by key, else id), or nil when it dropped out. A click acts
+-- on this, never on the draw's ev: the store redraws up to a second after a change (Store.lua refreshSoon).
+local function current(ev)
+  local view = type(ns.View) == "function" and ns.View() or nil
+  local events = type(view) == "table" and type(view.events) == "table" and view.events or {}
+  for _, x in ipairs(events) do
+    if (ev.key ~= nil and x.key == ev.key) or (ev.key == nil and ev.id ~= nil and x.id == ev.id) then return x end
+  end
+  return nil
+end
+
+-- Sort groups is offered on the roster source with someone in the wrong group.
+local function sortShown(st)
+  return st.source == "roster" and not st.none and type(st.counts) == "table" and (st.counts.wrong or 0) > 0
+end
 
 -- ev, st (ns.InviteState), D = { PW, roleShown, nameW, ev, rows, me }, py, t -> py below the section.
 function ns.DrawInviteLists(P, ev, st, D, py, t)
@@ -59,10 +115,41 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
     end)
   end
   py = py + 26
+  -- the keyword row, offered only while the option is on; a click acts on the raid as the store holds it now
+  local kwState = type(ns.KeywordState) == "function" and ns.KeywordState(ev) or nil
+  if type(kwState) ~= "table" then kwState = nil end
+  if kwState and kwState.allowed then
+    local function kwButton(text, x, name)
+      d.button(text, x, py, 110, function()
+        local now = current(ev)
+        if not now then return d.say(GONE_KW) end
+        local act = ns[name]
+        if type(act) ~= "function" then return end
+        local line = act(now)
+        if line then d.say(line) end
+        M.RefreshPage()
+      end)
+    end
+    kwButton(kwState.on and "Keyword: on" or "Keyword: off", 10, "KeywordClick")
+    kwButton("Announce", 124, "KeywordAnnounce")
+    py = py + 26
+    if kwState.on then
+      d.heading('Keyword invites are ON: whisper "' .. noPipes(kwState.keyword) .. '"', py)
+      py = py + 18
+    end
+  end
+  -- Sort groups here too: this section is the Tonight tab's overflow (All lists, with Back to Tonight; 137-q3)
+  if sortShown(st) then -- its own row: three 110 buttons do not fit the smallest window
+    d.button("Sort groups", 10, py, 110, function()
+      local sort, now = ns.SortClick, current(ev)
+      if not now then return d.say(GONE) end
+      if type(sort) == "function" then d.say(sort(now)) end
+    end)
+    py = py + 26
+  end
   -- the sections
   local title = noPipes(ev.title)
-  local SIGNED = "Raid tonight: " .. title .. ". You are signed up: an invite is on its way, or whisper me."
-  local ROSTER = "Raid tonight: " .. title .. ". You are on the roster: an invite is on its way, or whisper me."
+  local SIGNED, ROSTER = invitedWords(title, true), invitedWords(title, false)
   local SIGNUP = "Raid tonight: " .. title .. ". Please sign up on Discord (Raid-Helper) or tell me if you can't come."
   local tl = ns.TonightLists
   local lists = type(tl) == "function" and tl(ev, D.me, t, date) or nil
@@ -111,7 +198,22 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
     for _, w in ipairs(list or {}) do if test(w) then out[#out + 1] = w end end
     return out
   end
-  local function noSignup(w) return w.nosignup and "(no sign-up)" or nil end
+
+  -- the players who whispered the keyword, until they are in the raid or invited
+  local asked = {}
+  if kwState and type(kwState.asked) == "table" then
+    local taken = {}
+    for _, w in ipairs(st.list or {}) do
+      if w.key and (w.state == "in" or w.state == "invited") then taken[w.key] = true end
+    end
+    for _, a in ipairs(kwState.asked) do
+      if type(a) == "table" and a.name and not (a.key and taken[a.key]) then asked[#asked + 1] = a end
+    end
+  end
+  if heading("Asked for an invite", #asked) then
+    local ASKED = "Raid tonight: " .. title .. ". I saw your whisper: I will invite you when I can."
+    for _, a in ipairs(asked) do row({ name = a.name, key = a.key }, ASKED, true) end
+  end
 
   local online = pick(st.list, function(w) return w.state == "online" end)
   local headY = py
@@ -152,8 +254,9 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
   return py
 end
 
--- Ticket 56's slot on the Groups tab: the summary line and an Invites button that picks the Sign-ups tab, for a
--- viewer on a complete raid tonight with room for a button; otherwise everything it made is hidden. Never throws.
+-- Ticket 56's slot on the Groups tab: the summary line and an Invites button that opens the Tonight tab (ns.ShowTab;
+-- without it, the Sign-ups tab as before), for a viewer on a complete raid tonight with room for a button; otherwise
+-- everything it made is hidden. Sort groups sits on the Tonight tab only (137-q3). Never throws.
 function ns.DrawInvites(box, ev)
   if type(box) ~= "table" then return end
   M.Safe(function() -- a fault is recorded by the hub, never thrown
@@ -178,6 +281,7 @@ function ns.DrawInvites(box, ev)
       w.line:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3])
       w.button:SetScript("OnClick", function()
         M.Safe(function()
+          if type(ns.ShowTab) == "function" then return ns.ShowTab("tonight") end
           local ps = ns.PageState
           if type(ps) == "table" then ps.tab = "signups" end
           M.RefreshPage()
@@ -195,4 +299,305 @@ function ns.DrawInvites(box, ev)
     w.line:SetText(lineOf(st))
     w.line:Show()
   end)
+end
+
+-- ---------- the Tonight tab's slot (wave 4) ----------
+
+-- The same raid as a: by key when a has one, else by id (current()'s rule).
+local function sameRaid(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  if a.key ~= nil then return b.key == a.key end
+  return a.id ~= nil and b.id == a.id
+end
+
+-- Shows f at (x, y) in its parent (y positive downwards), width wd and, when given, height ht.
+local function place(f, x, y, wd, ht)
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", x, -y)
+  f:SetWidth(wd)
+  if ht then f:SetHeight(ht) end
+  f:Show()
+end
+
+-- A click's line held in the status line (o53), then a redraw.
+local function hold(w, line)
+  if type(line) == "string" then w.held = line end
+  M.RefreshPage()
+end
+
+-- A click that acts on the raid: on the record the store holds now, or the gone line and nothing done (AC5).
+local function acting(w, fn)
+  return function()
+    local now = w.ev and current(w.ev)
+    if not now then return hold(w, GONE_DONE) end
+    hold(w, fn(now))
+  end
+end
+
+-- The slot's pieces, made once on the first draw; every OnClick is set here and reads what each draw stores.
+local function build(slot)
+  local w = { all = {}, rows = {}, cells = {} }
+  local function label(font, justify, grey)
+    local f = ns.Label(slot, font, justify)
+    f:SetWordWrap(false)
+    if grey then f:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3]) end
+    w.all[#w.all + 1] = f
+    return f
+  end
+  local function button(text, fn)
+    local b = K.Button(slot, text, 80)
+    b:SetScript("OnClick", function() M.Safe(fn) end)
+    w.all[#w.all + 1] = b
+    return b
+  end
+  for i = 1, 3 do
+    local c = { num = label(T.small), title = label(T.highlightSmall), state = label(T.highlightSmall, nil, true) }
+    c.num:SetText(tostring(i))
+    c.title:SetText(STEPS[i])
+    c.state:SetWordWrap(true)
+    w.cells[i] = c
+  end
+  w.head = label(T.small)
+  w.more = label(T.highlightSmall, "RIGHT", true)
+  w.status = label(T.highlightSmall, nil, true)
+  w.groups = label(T.highlightSmall)
+  w.note = label(T.highlightSmall, nil, true)
+  w.note:SetText("Out of combat only; one pass per click.")
+  w.source = button("From roster", acting(w, function(now)
+    local set, source = ns.SetInviteSource, ns.InviteSource
+    if type(set) ~= "function" or type(source) ~= "function" then return end
+    local done, why = set(source(now) == "roster" and "signups" or "roster") -- the source at the click (f7)
+    if not done then return why end
+  end))
+  w.copy = button("Copy missing", acting(w, function(now)
+    local copy = ns.CopyMissing
+    if type(copy) == "function" then return copy(now) end
+  end))
+  w.invite = button("Invite next", acting(w, function(now)
+    local click, state = ns.InviteClick, ns.InviteState
+    if type(click) ~= "function" then return end
+    local st = type(state) == "function" and state(now) or nil -- the group read again at the click
+    return click(now, nil, type(st) == "table" and st or nil)
+  end))
+  w.lists = button("All lists", function()
+    ns.SetAllLists(true)
+    if type(ns.ShowTab) == "function" then return ns.ShowTab("signups") end
+    local ps = ns.PageState
+    if type(ps) == "table" then ps.tab = "signups" end
+    M.RefreshPage()
+  end)
+  w.sort = button("Sort groups", acting(w, function(now)
+    local sort = ns.SortClick
+    if type(sort) == "function" then return sort(now) end
+  end))
+  for _, f in ipairs(w.all) do f:Hide() end -- each draw shows what it places
+  return w
+end
+
+-- Row k of the pool, made when first needed; its clicks read row.player, row.words and row.may.
+local function rowOf(slot, w, k)
+  local r = w.rows[k]
+  if r then return r end
+  r = { name = ns.Label(slot, T.highlightSmall), where = ns.Label(slot, T.highlightSmall) }
+  r.name:SetWordWrap(false)
+  r.where:SetWordWrap(false)
+  r.where:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3])
+  r.whisper = K.Button(slot, "Whisper", 70)
+  r.whisper:SetScript("OnClick", function()
+    M.Safe(acting(w, function()
+      local whisper = ns.Whisper
+      if r.player and type(whisper) == "function" then whisper(r.player.plain, r.words) end
+    end))
+  end)
+  r.invite = K.Button(slot, "Invite", 70)
+  r.invite:SetScript("OnClick", function()
+    M.Safe(acting(w, function(now)
+      local click = ns.InviteClick
+      if r.player and r.may and type(click) == "function" then
+        return click(now, { character = r.player.name, key = r.player.key, kind = "primary" })
+      end
+    end))
+  end)
+  for _, f in ipairs({ r.name, r.where, r.whisper, r.invite }) do w.all[#w.all + 1] = f end
+  w.rows[k] = r
+  return r
+end
+
+-- The status line: a held click's line, else who is invited, offline or a stand-in online (no pipes, plain grey).
+local function statusOf(w, st)
+  if w.held then return w.held end
+  if st.none then return NONE end
+  local parts = {}
+  local function part(title, list)
+    if #list == 0 then return end
+    local names = {}
+    for i, x in ipairs(list) do names[i] = noPipes(x.name) end
+    parts[#parts + 1] = title .. " (" .. #list .. ") " .. table.concat(names, ", ")
+  end
+  local invited, offline = {}, {}
+  for _, x in ipairs(st.list or {}) do
+    if x.state == "invited" then invited[#invited + 1] = x
+    elseif x.state == "offline" then offline[#offline + 1] = x end
+  end
+  part("Invited", invited)
+  part("Offline", offline)
+  part("Stand-ins online", st.standins or {})
+  return #parts > 0 and table.concat(parts, SEP) or NOBODY
+end
+
+-- The strip's three states (Lines): Invite, Sort groups, Ready check.
+local function stepStates(ev, st)
+  local c = type(st.counts) == "table" and st.counts or {}
+  local inv, sort
+  if st.none then
+    inv, sort = NO_READ, NO_READ
+  else
+    local pre = st.stale and "In combat: " or ""
+    inv = pre .. (tonumber(c["in"]) or 0) .. " of " .. (tonumber(c.total) or 0) .. " in the raid"
+    local kw = type(ns.KeywordState) == "function" and ns.KeywordState(ev) or nil
+    if type(kw) == "table" and kw.on == true then inv = inv .. ", keyword on" end
+    local wrong = tonumber(c.wrong) or 0
+    if not hasLineup(ev) then sort = "no roster linked"
+    elseif st.source ~= "roster" then sort = "source is sign-ups"
+    elseif wrong > 0 then sort = wrong .. " in the wrong group"
+    else sort = "groups match the roster" end
+    sort = pre .. sort
+  end
+  local ready = type(ns.ReadyStep) == "function" and ns.ReadyStep() or nil
+  ready = type(ready) == "string" and (string.gsub(ready, "|", "||")) or "no ready check yet"
+  return { inv, sort, ready }
+end
+
+-- slot, ev, L, view -> the height drawn (0 when nothing is); (slot, nil) hides every piece and answers nothing.
+-- Drawn for a viewer on a complete raid tonight in a slot of 63 or more; a fault, or ns.InviteState answering a
+-- non-table there, turns the all-lists choice on so the Sign-ups tab keeps the invite tools. Never throws.
+function ns.DrawTonight(slot, ev, L, view)
+  if type(slot) ~= "table" then return ev ~= nil and 0 or nil end
+  local good, h = M.Safe(function()
+    local w = rawget(slot, "gsTonight") -- a frame may answer a method for an unknown field
+    if type(w) ~= "table" then w = nil end
+    if w then for _, f in ipairs(w.all) do f:Hide() end end
+    if ev == nil then
+      if w then w.held = nil end
+      return nil
+    end
+    local t = M.Compat.call("GetServerTime")
+    local SH = slot:GetHeight()
+    local sees, tonight, state = ns.SeesInvites, ns.Tonight, ns.InviteState
+    if not (type(ev) == "table" and ev.complete and type(t) == "number"
+        and type(sees) == "function" and sees() == true and type(tonight) == "function" and tonight(ev, t, date)
+        and type(state) == "function") then
+      return 0
+    end
+    if not (type(SH) == "number" and SH >= LINE_H) then -- no room: the Sign-ups tab keeps the invite tools
+      ns.SetAllLists(true)
+      return 0
+    end
+    local st = state(ev, t)
+    if type(st) ~= "table" then
+      ns.SetAllLists(true)
+      return 0
+    end
+    if not w then
+      w = build(slot)
+      slot.gsTonight = w
+    end
+    ns.SetAllLists(false) -- a Tonight draw that reaches the strip ends the choice (o47)
+    if not sameRaid(w.ev, ev) then w.held = nil end
+    w.ev = ev
+    local W = slot:GetWidth()
+    local S = W >= 412 and WIDE or NARROW
+    local BH = K.Tokens.space.buttonH
+    -- the strip
+    local states = stepStates(ev, st)
+    local colW = math.floor((W - 14) / 3)
+    for i, c in ipairs(w.cells) do
+      local x = (i - 1) * (colW + 7)
+      place(c.num, x, 0, 12, 12)
+      place(c.title, x + 14, 0, colW - 14, 12)
+      place(c.state, x + 14, 13, colW - 14, 25)
+      c.state:SetText(states[i])
+    end
+    w.status:SetText(statusOf(w, st))
+    -- the line form: the status line and All lists under the strip
+    if st.none or SH < BASE_H then
+      place(w.status, 0, 45, W - S.all - 6, 14)
+      place(w.lists, W - S.all, 41, S.all, BH)
+      return LINE_H
+    end
+    -- the heading row and the bar row
+    local online = {}
+    for _, x in ipairs(st.list or {}) do if x.state == "online" then online[#online + 1] = x end end
+    local n = #online
+    place(w.head, 0, 41, W - 70, 14)
+    w.head:SetText("Online, not in the raid (" .. n .. ")")
+    local x = 0
+    if hasLineup(ev) then
+      local source = ns.InviteSource
+      local cur = type(source) == "function" and source(ev) or "signups"
+      w.source:SetText(cur == "roster" and "From roster" or "From sign-ups")
+      place(w.source, 0, 57, S.source, BH)
+      x = S.source + 6
+    end
+    place(w.copy, x, 57, S.copy, BH)
+    w.invite:SetText(ns.Text.InviteNext(ns.DB().batch or 5))
+    place(w.invite, x + S.copy + 6, 57, S.invite, BH)
+    place(w.lists, W - S.all, 57, S.all, BH)
+    -- the Groups row's height, then as many rows as fit
+    local wrong = (type(st.counts) == "table" and tonumber(st.counts.wrong)) or 0
+    local G = 0
+    if hasLineup(ev) and st.source == "roster" then G = wrong > 0 and 30 or 16 end
+    if SH < BASE_H + G then G = 0 end
+    local k = math.min(n, math.floor((SH - BASE_H - G) / ROW_P))
+    local tl = ns.TonightLists
+    local lists = type(tl) == "function" and tl(ev, ns.MyKey(), t, date) or nil
+    local may = type(lists) == "table" and lists.mayInvite and true or false
+    local title = noPipes(ev.title)
+    local all = type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS or nil
+    for i = 1, k do
+      local p, r = online[i], rowOf(slot, w, i)
+      local y = 82 + ROW_P * (i - 1)
+      local member = type(ns.Member) == "function" and ns.Member(p.name) or nil -- the guild's spelling, as Sign-ups
+      local spelled = type(member) == "table" and member.name or p.name
+      r.player = { name = p.name, key = p.key, plain = noPipes(spelled) }
+      r.words, r.may = invitedWords(title, p.signup ~= nil), may
+      place(r.name, 0, y, S.name, BH)
+      r.name:SetText(noPipes(p.name))
+      local cc = all and p.class and all[p.class]
+      if type(cc) == "table" and cc.r then r.name:SetTextColor(cc.r, cc.g, cc.b)
+      else r.name:SetTextColor(ns.WHITE[1], ns.WHITE[2], ns.WHITE[3]) end
+      local where = {}
+      if st.source == "roster" and p.group then where[#where + 1] = "group " .. tostring(p.group) end
+      where[#where + 1] = roleOf(p)
+      where[#where + 1] = noSignup(p)
+      place(r.where, S.name + 4, y, W - 146 - 6 - (S.name + 4), BH)
+      r.where:SetText(noPipes(table.concat(where, SEP)))
+      place(r.whisper, W - 146, y, 70, BH)
+      place(r.invite, W - 70, y, 70, BH)
+      r.invite:SetEnabled(may)
+    end
+    if n - k > 0 then
+      place(w.more, W - 64, 41, 64, 14)
+      w.more:SetText("+" .. (n - k) .. " more")
+    end
+    -- the status line, then the Groups row
+    local sy = 82 + ROW_P * k
+    place(w.status, 0, sy, W, 14)
+    if G == 30 then
+      place(w.groups, 0, sy + 16, W - 102, 14)
+      w.groups:SetText(wrong == 1 and "1 raider is not in their roster group."
+        or (wrong .. " raiders are not in their roster group."))
+      place(w.note, 0, sy + 30, W - 102, 14)
+      place(w.sort, W - 96, sy + 19, 96, BH)
+    elseif G == 16 then
+      place(w.groups, 0, sy + 16, W, 14)
+      w.groups:SetText("Everyone is in their roster group.")
+    end
+    return BASE_H + ROW_P * k + G
+  end)
+  if good then return h end
+  if ev ~= nil then
+    ns.SetAllLists(true) -- a fault: the Sign-ups tab keeps its Tonight section and the invite bar
+    return 0
+  end
 end

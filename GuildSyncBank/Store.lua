@@ -535,6 +535,38 @@ local function merge(domain, msg, t)
   return true
 end
 
+-- ---------- the officer log line (API 12 describe, issue #149) ----------
+-- One line per accepted record of an officer domain, by key family; q by its body, l by its newest entry. nil (the
+-- hub's default line) for a body that does not decode.
+
+local SAID = { b = "Scanned the bags", k = "Scanned the bank", g = "Scanned the guild bank",
+  t = "Updated the contributions", j = "Updated the gold ledger", n = "Changed the stock minimums",
+  x = "Cancelled a requisition", a = "Answered a request" }
+-- in a fixed order, so entries with the same time always give the same line
+local LEDGER = { { "receipts", "Confirmed a delivery" }, { "unsends", "Cancelled a send" }, { "unpledges", "Removed a pledge" } }
+
+local function describe(key, msg)
+  local family = ns.ParseKey(key)
+  local body = type(msg) == "table" and type(msg.body) == "string" and ns.Codec.Decode(msg.body) or nil
+  if type(body) ~= "table" then return nil end
+  if family == "q" then
+    if body.cancelled ~= nil then return "Cancelled a requisition" end
+    return body.posted ~= nil and "Posted a requisition" or "Cleared a requisition slot"
+  end
+  if family == "l" then
+    local said, newest
+    for _, l in ipairs(LEDGER) do
+      local name, line = l[1], l[2]
+      for _, e in ipairs(type(body[name]) == "table" and body[name] or {}) do
+        local at = type(e) == "table" and tonumber(e.at)
+        if at and (not newest or at > newest) then said, newest = line, at end
+      end
+    end
+    return said or "Changed the delivery ledger"
+  end
+  return SAID[family]
+end
+
 -- ---------- the store per domain (CommSync.lua's header; PeopleStore as the precedent) ----------
 
 local function keysOf(domain)
@@ -568,6 +600,7 @@ local function newStore(domain)
     records[key] = r
     r.rev, r.hash = rev, hash
   end
+  if OFFICER[domain] then store.describe = describe end
   function store.isOwn(key) return ownAuthor(key) end
   function store.heardOwn() end
   function store.build(key)

@@ -1,20 +1,28 @@
 local _, ns = ...
 if not ns.M then return end
--- SessionWire.lua: the raids_r wire text of a loot roll's open (O) and of an award (W). Pure: no client calls; only
--- string, table. The fields, caps and rules are in LOOT-SESSION-FORMAT.md.
+-- SessionWire.lua: the raids_r wire text of a loot roll's open (O), of an award (W) and of a reserve list (L). Pure:
+-- no client calls; only string, table, math. The fields, caps and rules are in LOOT-SESSION-FORMAT.md.
 -- Exports:
 --   ns.SessionWire (SW), with the caps MAXTEXT, KEYMAX, WHOMAX, WHYMAX, ITEMMAX, MAXRESERVERS, MAXCOUNCIL, OFIELDS,
---   WFIELDS and:
+--   WFIELDS, AHEAD, LMAXTEXT, LMAXROWS, LPERKEY, EVENTMAX, LFIELDS and:
 --     SW.Unpack(text, key) -> msg | nil       key is the wire key rule (ns.Key in game)
 --     SW.Pack(msg) -> text | nil
 --     SW.Subject(msg) -> subject, version | nil
---   ns.RaidsR.O, ns.RaidsR.W = { unpack(text) -> msg | nil, subject = SW.Subject, handle, v = 1 }
--- The wire is hostile: Unpack checks the field count, every length and every number, and answers nil for anything
--- else. A reader needs at least the fields it knows and ignores any after them (unlike ReadyRules' exact count).
--- Nothing is sent yet, so the entries have no pack.
+--     SW.NextStamp(prev, t, listSession, fresh) -> { s, n }   the O stamp; a new session never equals listSession
+--     SW.UnpackL(text, key) -> { t = "L", by, event, at, rows = { { key, item, suffix } } } | nil
+--     SW.PackL(msg) -> text | nil, "long" | "bad"
+--     SW.SubjectL(msg) -> event, at | nothing
+--   ns.RaidsR.O, ns.RaidsR.W = { unpack(text) -> msg | nil, pack = SW.Pack, subject = SW.Subject, handle, v = 1 }
+--   ns.RaidsR.L = { unpack(text) -> msg | nil, pack = SW.PackL, subject = SW.SubjectL, handle, v = 1 }
+-- The wire is hostile: Unpack and UnpackL check the text cap, the field count, every length and every number, and
+-- answer nil for anything else. A reader needs at least the fields it knows and ignores any after them (unlike
+-- ReadyRules' exact count). LootWindow.lua sends O, W and L from the loot master's clicks. LMAXTEXT is the largest L
+-- that fits the domain's 16 chunks under the widest L header (hub Wire.Split, 40-byte event, 10-digit version).
 
 local SW = { MAXTEXT = 1000, KEYMAX = 48, WHOMAX = 60, WHYMAX = 200, ITEMMAX = 2147483647, MAXRESERVERS = 8,
   MAXCOUNCIL = 3, OFIELDS = 12, WFIELDS = 13 }
+SW.AHEAD = 300
+SW.LMAXTEXT, SW.LMAXROWS, SW.LPERKEY, SW.EVENTMAX, SW.LFIELDS = 2800, 120, 3, 40, 5
 ns.SessionWire = SW
 
 local RANGES = { [100] = true, [99] = true, [98] = true }
@@ -191,7 +199,103 @@ function SW.Subject(msg)
   return nil
 end
 
--- An entry for one kind: unpack answers only that kind; no pack, and handle does nothing.
+local function whole(v) return type(v) == "number" and v == math.floor(v) end
+
+-- The stamp of the next O: { s = session, n }. prev is the saved stamp, t the server time, listSession the loot list's
+-- session (a new session never equals it), fresh true for the first stamp of the login. Pure; prev is not changed.
+
+function SW.NextStamp(prev, t, listSession, fresh)
+  local s, n
+  local valid = type(prev) == "table" and whole(prev.s) and prev.s >= 0 and prev.s <= t + 86400
+    and prev.s + 1 <= 9999999999 and whole(prev.n) and prev.n >= 1 and prev.n <= 999
+  if not valid then
+    s, n = t, 1
+  elseif fresh or prev.n == 999 or prev.s == listSession then
+    s, n = math.max(t, prev.s + 1), 1
+  else
+    return { s = prev.s, n = prev.n + 1 }
+  end
+  if s == listSession then s = s + 1 end
+  return { s = s, n = n }
+end
+
+-- L, the reserve list: "L~<by>~<event>~<at>~<rows>", rows "<key>:<item>[:<suffix>]" joined by LSEP.
+local RSEP = ":"
+
+-- wire text -> { t = "L", by, event, at, rows = { { key, item, suffix } } }, or nil. The text cap is checked first.
+function SW.UnpackL(text, key)
+  if type(text) ~= "string" or type(key) ~= "function" or #text > SW.LMAXTEXT then return nil end
+  local FSEP, LSEP = seps()
+  if not FSEP then return nil end
+  local f = split(text, FSEP)
+  if f[1] ~= "L" or #f < SW.LFIELDS then return nil end
+  local function keyField(s)
+    if #s > SW.KEYMAX or string.find(s, LSEP, 1, true) or string.find(s, RSEP, 1, true) or key(s) ~= s then
+      return nil
+    end
+    return s
+  end
+  local by, event, at = keyField(f[2]), f[3], time(f[4])
+  if not by or not at or #event < 1 or #event > SW.EVENTMAX or not string.match(event, "^[%w_%-]+$") then
+    return nil
+  end
+  local rows, perKey, seen = {}, {}, {}
+  if f[5] ~= "" then
+    local list = split(f[5], LSEP)
+    if #list > SW.LMAXROWS then return nil end
+    for _, r in ipairs(list) do
+      local p = split(r, RSEP)
+      local k, item = keyField(p[1]), int(p[2], 1, SW.ITEMMAX, 10)
+      local sfx = false
+      if p[3] ~= nil then sfx = suffix(p[3]) end
+      if not k or not item or sfx == nil then return nil end
+      local id = k .. RSEP .. item .. RSEP .. tostring(sfx)
+      if seen[id] then return nil end
+      seen[id] = true
+      perKey[k] = (perKey[k] or 0) + 1
+      if perKey[k] > SW.LPERKEY then return nil end
+      rows[#rows + 1] = { key = k, item = item, suffix = orNil(sfx) }
+    end
+  end
+  return { t = "L", by = by, event = event, at = at, rows = rows }
+end
+
+-- msg -> wire text, or nil, "long" (over LMAXTEXT) | "bad" (a part holding a separator, or anything UnpackL would
+-- refuse with the wire key rule).
+function SW.PackL(msg)
+  if type(msg) ~= "table" or msg.t ~= "L" or type(msg.rows) ~= "table" then return nil, "bad" end
+  local FSEP, LSEP = seps()
+  if not FSEP then return nil, "bad" end
+  local bad = false
+  local function part(v)
+    if type(v) ~= "string" and type(v) ~= "number" then bad = true return "" end
+    local s = tostring(v)
+    if string.find(s, FSEP, 1, true) or string.find(s, LSEP, 1, true) or string.find(s, RSEP, 1, true) then
+      bad = true
+    end
+    return s
+  end
+  local rows = {}
+  for i, r in ipairs(msg.rows) do
+    if type(r) ~= "table" then return nil, "bad" end
+    local s = part(r.key) .. RSEP .. part(r.item)
+    if r.suffix ~= nil then s = s .. RSEP .. part(r.suffix) end
+    rows[i] = s
+  end
+  local text = table.concat({ "L", part(msg.by), part(msg.event), part(msg.at), table.concat(rows, LSEP) }, FSEP)
+  if bad then return nil, "bad" end
+  if #text > SW.LMAXTEXT then return nil, "long" end
+  if not SW.UnpackL(text, wireKey) then return nil, "bad" end
+  return text
+end
+
+-- msg -> subject (the event, at most EVENTMAX bytes), version at; nothing for anything but a table.
+function SW.SubjectL(msg)
+  if type(msg) ~= "table" then return end
+  return msg.event, msg.at
+end
+
+-- An entry for one kind: unpack answers only that kind, pack is SW.Pack, and handle does nothing.
 local function entry(kind)
   return {
     unpack = function(text)
@@ -199,6 +303,7 @@ local function entry(kind)
       if type(msg) == "table" and msg.t == kind then return msg end
       return nil
     end,
+    pack = SW.Pack,
     subject = SW.Subject,
     handle = function() end,
     v = 1,
@@ -208,4 +313,12 @@ end
 if type(ns.RaidsR) == "table" then
   ns.RaidsR.O = entry("O")
   ns.RaidsR.W = entry("W")
+  -- L packs with SW.PackL; LootWindow.lua sends it from the loot master's clicks. RollPopup.lua sets the handle.
+  ns.RaidsR.L = {
+    unpack = function(text) return SW.UnpackL(text, ns.Key) end,
+    pack = SW.PackL,
+    subject = SW.SubjectL,
+    handle = function() end,
+    v = 1,
+  }
 end

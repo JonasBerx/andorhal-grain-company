@@ -1,7 +1,7 @@
--- Annals AnnalsView: the rows of the pages (Journey, Race, Level log, Achievements, Health) and the status line,
+-- Annals AnnalsView: the rows of the pages (Journey, Race, Level log, Achievements) and the status line,
 -- built from the saved data.
 -- Pure Lua 5.1, no client calls and no frames: AnnalsUI lays these rows out. A row is
---   { kind = "header"|"char"|"note"|"former"|"dni"|"alert", text, right, class, guid, id, action }.
+--   { kind = "header"|"char"|"note", text, right, class, guid, id, action }.
 -- Leaders char rows also carry level (a number). A Race tie row carries names = { { name, class, guid, former } },
 -- former true for a former member, else nil (the tab appends View.T_LEFT).
 -- Achievements rows (plan D12): { kind = "head", text, right, points (a number), pct, next, track, cur },
@@ -11,10 +11,9 @@
 -- On Journey a feat row is { kind = "feat", text, right, when }; show.self (the viewer's guid) marks the own
 -- Journey, and every other Journey shows only vis-guild feats and points (d306).
 -- Only "Level N" headers on the Race page carry the words "Level <number>".
--- JourneyRows, RaceRows, LevelLogRows and HealthRows take an optional last argument `show`:
+-- JourneyRows, RaceRows and LevelLogRows take an optional last argument `show`:
 --   show.date(fmt, t)     the client's local-time formatter (Host.Date); "*t" gives a table. Without it, or when it
 --                         gives no table, dates and clock times are UTC.
---   show.officerNotes     false hides former members' officer notes (the host's CanViewOfficerNote() at draw time).
 -- Every name, note, rank name, log actor and reason in a row text has `|` doubled (`||`), so the client draws it
 -- as a plain character and never as an escape sequence (security s1).
 local _, ns = ...
@@ -26,7 +25,7 @@ local DAY = 86400
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
 -- Texts
-View.T_JOURNEY, View.T_RACE, View.T_LEVELLOG, View.T_HEALTH = "Journey", "Race", "Level log", "Health"
+View.T_JOURNEY, View.T_RACE, View.T_LEVELLOG = "Journey", "Race", "Level log"
 View.T_LEVEL = "Level %d"
 View.T_FIRST = "First: %s"
 View.T_NOBODY = "Nobody yet."
@@ -35,17 +34,10 @@ View.T_MORE = " and %d more"
 View.T_LEFT = " (left)"
 View.T_LEADERS = "Leaders"
 View.T_NEW = "New this week"
-View.T_ANNIV = "Anniversaries"
-View.T_FORMER = "Former"
-View.T_DNI = "Do not invite"
 View.T_NONE = "None."
-View.T_LOCAL = "This list is local: it stays on this computer and is never sent to anyone."
-View.T_ALERT = "Do not invite: %s is in the guild (%s)"
 View.T_BEFORE = "before the annals"
 View.T_NO_GUILD = "No guild data yet. Annals reads the roster a few seconds after login."
 View.T_EMPTY = "Nothing recorded for you yet. Annals reads the roster a few seconds after login."
-View.T_RETURNING = "returning, back %s"
-View.T_HOW = { left = "left", removed = "removed", unknown = "gone, no log entry" }
 View.T_ACHIEVEMENTS = "Achievements"
 View.T_LATELY = "Lately in the Company"
 View.T_YOURS = "Yours"
@@ -293,12 +285,10 @@ end
 
 -- Pages ------------------------------------------------------------------------------------------------------------
 
--- Journey, Race, Level log, Achievements, and Health for officers (plan D7, D12).
-function View.Pages(isOfficer)
-  local pages = { { key = "journey", label = View.T_JOURNEY }, { key = "race", label = View.T_RACE },
+-- Journey, Race, Level log, Achievements (plan D7, D12; Health moved to the hub's Officers page, #153).
+function View.Pages()
+  return { { key = "journey", label = View.T_JOURNEY }, { key = "race", label = View.T_RACE },
     { key = "levellog", label = View.T_LEVELLOG }, { key = "achievements", label = View.T_ACHIEVEMENTS } }
-  if isOfficer == true then pages[#pages + 1] = { key = "health", label = View.T_HEALTH } end
-  return pages
 end
 
 -- Precision, folds, Journey ----------------------------------------------------------------------------------------
@@ -863,140 +853,12 @@ function View.LeafIds(G, selfGuid, leafKey)
   return out
 end
 
--- Health -----------------------------------------------------------------------------------------------------------
-
-local function returning(rec, now)
-  return type(rec.ret) == "number" and now - rec.ret < Rules.RETURN_DAYS * DAY
-end
-
-local function healthRight(rec, now, days)
-  local parts = { "level " .. tostring(rec.l or "?") }
-  if rec.on then parts[#parts + 1] = "online"
-  elseif days then parts[#parts + 1] = plural(days, "day") .. " ago" end
-  if returning(rec, now) then parts[#parts + 1] = string.format(View.T_RETURNING, day(rec.ret)) end
-  return table.concat(parts, ", ")
-end
-
-local function bandSections(G, now, rows)
-  local byBand = {}
-  for _, x in ipairs(sortedRecs(G.chars)) do
-    local days = Rules.DaysSince(x.rec.lo, now)
-    local key = Rules.Band(days, x.rec.on)
-    byBand[key] = byBand[key] or {}
-    table.insert(byBand[key], charRow(x.guid, x.rec, healthRight(x.rec, now, days)))
-  end
-  local order = {}
-  for _, b in ipairs(Rules.BANDS) do order[#order + 1] = { key = b.key, label = b.label } end
-  order[#order + 1] = { key = Rules.UNKNOWN_KEY, label = Rules.UNKNOWN_LABEL }
-  for _, b in ipairs(order) do
-    local list = byBand[b.key] or {}
-    rows[#rows + 1] = { kind = "header", text = b.label .. " (" .. #list .. ")", section = "band", band = b.key,
-      count = #list }
-    for _, r in ipairs(list) do rows[#rows + 1] = r end
-  end
-end
-
-local function newSection(G, now, rows)
-  rows[#rows + 1] = { kind = "header", text = View.T_NEW, section = "new" }
-  local n = 0
-  for _, x in ipairs(sortedRecs(G.chars)) do
-    local rec = x.rec
-    local parts = {}
-    if rec.j and rec.js and Rules.IsNew(rec.j, now) then
-      parts[#parts + 1] = "joined " .. day(rec.j) .. " (" .. (rec.js == "log" and "guild log" or "first seen") .. ")"
-    end
-    if returning(rec, now) then parts[#parts + 1] = string.format(View.T_RETURNING, day(rec.ret)) end
-    if #parts > 0 then
-      rows[#rows + 1] = charRow(x.guid, rec, table.concat(parts, ", "))
-      n = n + 1
-    end
-  end
-  if n == 0 then rows[#rows + 1] = { kind = "note", text = View.T_NONE } end
-end
-
-local function annivSection(G, now, rows)
-  rows[#rows + 1] = { kind = "header", text = View.T_ANNIV, section = "anniv" }
-  local n = 0
-  for _, x in ipairs(sortedRecs(G.chars)) do
-    local a, due = Rules.Anniversary(x.rec.j, now)
-    if a then
-      local what = a.years and plural(a.years, "year") or plural(a.months, "month")
-      rows[#rows + 1] = charRow(x.guid, x.rec, what .. " on " .. day(due))
-      n = n + 1
-    end
-  end
-  if n == 0 then rows[#rows + 1] = { kind = "note", text = View.T_NONE } end
-end
-
-local function formerSection(G, now, rows)
-  rows[#rows + 1] = { kind = "header", text = View.T_FORMER, section = "former" }
-  local list = sortedRecs(G.former)
-  table.sort(list, function(a, b)
-    local ga, gb = a.rec.ga or 0, b.rec.ga or 0
-    if ga ~= gb then return ga > gb end
-    return a.guid < b.guid
-  end)
-  for _, x in ipairs(list) do
-    local rec = x.rec
-    rows[#rows + 1] = { kind = "former", text = esc(rec.n) or "?", right = "level " .. tostring(rec.l or "?")
-      .. (rec.rn and (", " .. esc(rec.rn)) or ""), class = rec.c, guid = x.guid, action = "dni" }
-    local how = View.T_HOW[rec.gh or "unknown"] or tostring(rec.gh)
-    if rec.gb then how = how .. " by " .. esc(rec.gb) end
-    local stay
-    if type(rec.j) == "number" and type(rec.ga) == "number" then
-      stay = plural(Rules.DaysSince(rec.j, rec.ga), "day") .. " in the guild"
-    else
-      stay = "in the guild since " .. View.T_BEFORE
-    end
-    rows[#rows + 1] = { kind = "note", text = how .. (rec.ga and (" on " .. day(rec.ga)) or "") .. ", " .. stay }
-    local officerNote = show.officerNotes ~= false and rec.no or nil
-    if rec.nt or officerNote then
-      local notes = {}
-      if rec.nt then notes[#notes + 1] = "note: " .. esc(rec.nt) end
-      if officerNote then notes[#notes + 1] = "officer note: " .. esc(officerNote) end
-      rows[#rows + 1] = { kind = "note", text = table.concat(notes, "; ") }
-    end
-  end
-  if #list == 0 then rows[#rows + 1] = { kind = "note", text = View.T_NONE } end
-end
-
-local function dniSection(G, rows)
-  rows[#rows + 1] = { kind = "header", text = View.T_DNI, section = "dni" }
-  rows[#rows + 1] = { kind = "note", text = View.T_LOCAL }
-  local ids = {}
-  for id in pairs(G.dni or {}) do ids[#ids + 1] = id end
-  table.sort(ids)
-  for _, id in ipairs(ids) do
-    local e = G.dni[id]
-    -- The guid only while the annals still know it, so a pruned one gets no name overlay (review f5).
-    local known = e.g ~= nil and ((G.chars or {})[e.g] ~= nil or (G.former or {})[e.g] ~= nil)
-    rows[#rows + 1] = { kind = "dni", text = esc(e.n) or "?", right = esc(e.why), id = id, guid = known and e.g or nil,
-      action = "undni" }
-  end
-  if #ids == 0 then rows[#rows + 1] = { kind = "note", text = View.T_NONE } end
-end
-
-function View.HealthRows(G, now, opts)
-  show = type(opts) == "table" and opts or {}
-  local rows = {}
-  for _, hit in ipairs(Store.DniHits(G)) do
-    rows[#rows + 1] = { kind = "alert", text = string.format(View.T_ALERT, esc(hit.name) or "?", esc(hit.why) or ""),
-      guid = hit.guid, id = hit.id }
-  end
-  bandSections(G, now, rows)
-  newSection(G, now, rows)
-  annivSection(G, now, rows)
-  formerSection(G, now, rows)
-  dniSection(G, rows)
-  return rows
-end
-
 -- Status -----------------------------------------------------------------------------------------------------------
 
 local function answer(v) return v == nil and "none" or tostring(v) end
 
 -- One line per fact, for /annals status (beta step 3). `demo` adds the demo line; every other line stays real.
-function View.StatusText(G, guildName, playerMax, expansionMax, isOfficer, demo)
+function View.StatusText(G, guildName, playerMax, expansionMax, demo)
   local lines = { "Annals: " .. (esc(guildName) or "no guild") }
   if G and G.last then
     local n = 0
@@ -1008,8 +870,6 @@ function View.StatusText(G, guildName, playerMax, expansionMax, isOfficer, demo)
   end
   lines[#lines + 1] = "Max level: GetMaxPlayerLevel " .. answer(playerMax) .. ", GetMaxLevelForPlayerExpansion "
     .. answer(expansionMax) .. ", chosen " .. Rules.MaxLevel(playerMax, expansionMax)
-  lines[#lines + 1] = "Officer: " .. (isOfficer == true and "yes" or "no") .. ", Health "
-    .. (demo and "shown (demo)" or isOfficer == true and "shown" or "hidden")
   if demo then lines[#lines + 1] = "Demo: on, the pages show a made-up guild" end
   return table.concat(lines, "\n")
 end

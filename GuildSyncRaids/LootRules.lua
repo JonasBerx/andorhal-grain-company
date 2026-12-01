@@ -7,8 +7,10 @@ if not ns.M then return end
 
 local R = { CAP = 500, KEEP = 35 * 86400, ENCWINDOW = 7200, TRASHWINDOW = 1800,
   WHOCAP = 60, WHYCAP = 200, OTHERSCAP = 120, REFCAP = 64, BOSSCAP = 80, AHEAD = 300, MAXID = 2 ^ 31 - 1,
-  LISTEN = true, SEENWINDOW = 10, RARE = 3 }
+  LISTEN = false, SEENWINDOW = 10, RARE = 3, HISTORY = false, HISTCAP = 24 }
 ns.LootRules = R
+-- LISTEN is off until in-game check G2 shows the loot lines can be read in an instance (d155); a character turns it on
+-- with /gsraids loot listen on or the Options row.
 
 -- Control bytes stripped, then at most n bytes, never half a UTF-8 character; nil for a non-string or "" (after the
 -- strip).
@@ -50,7 +52,11 @@ local RULES = {
   boss = cutTo(R.BOSSCAP), pull = num,
   how = oneOf("council", "sr", "ms", "os", "de", "bank", "need", "greed"),
   roll = intIn(1, 100), why = cutTo(R.WHYCAP), others = cutTo(R.OTHERSCAP), gone = yes, by = cutTo(R.WHOCAP),
-  party = yes, seen = oneOf("chat", "enc", "hist"), seenAt = num, held = yes, from = cutTo(R.WHOCAP),
+  party = yes, seen = oneOf("chat", "enc", "hist"), seenAt = num, held = yes, from = cutTo(R.WHOCAP), ed = num,
+  -- the drop's key in the game's loot history, "<encounter>:<loot list key>": a key, never cut
+  hist = function(v)
+    if type(v) == "string" and #v <= R.HISTCAP and string.find(v, "^%d+:%d+$") then return v end
+  end,
 }
 local function check(field, v) return RULES[field](v) end
 
@@ -61,7 +67,7 @@ local function hasWinner(rec) return rec.who ~= nil or rec.how == "de" or rec.ho
 local MAKE = { "who", "suffix", "how", "roll", "why", "others", "enc", "boss", "count", "q", "guid", "ref", "from" }
 local EDIT = { "who", "how", "roll", "why", "others", "enc", "boss", "gone" }
 local KEEPS = { "suffix", "count", "q", "guid", "ref", "enc", "boss", "pull", "how", "roll", "why", "others", "gone",
-  "by", "party", "seen", "seenAt", "held", "from" }
+  "by", "party", "seen", "seenAt", "held", "from", "hist", "ed" }
 
 function R.Make(t, now, pulls, inRaid)
   if type(t) ~= "table" then return nil, "table" end
@@ -125,24 +131,35 @@ end
 
 local RANK = { hand = 3, award = 2, told = 1, seen = 0 }
 
--- Past CAP, in place and in one pass: the oldest seen-only records go first, then the oldest records.
+-- The order the cap drops in: 1 seen-only records, 2 told records (made from another player's message), 3 the rest
+-- (this player's own awards and every record changed by hand).
+local function dropClass(r)
+  local src = type(r) == "table" and r.src or nil
+  return src == "seen" and 1 or src == "told" and 2 or 3
+end
+
+-- Past CAP, in place: the oldest of class 1 go first, then the oldest of class 2, then the oldest of class 3. So
+-- nothing another player sends, and nothing the listener hears, pushes an own award out.
 local function trim(list)
   local n = #list
   local drop = n - R.CAP
   if drop <= 0 then return list end
-  local seen = 0
+  local quota = {} -- how many of each class to drop
+  for c = 1, 3 do quota[c] = 0 end
   for i = 1, n do
-    if type(list[i]) == "table" and list[i].src == "seen" then seen = seen + 1 end
+    local c = dropClass(list[i])
+    quota[c] = quota[c] + 1
   end
-  local dropSeen = math.min(drop, seen)
-  local dropOther, j = drop - dropSeen, 0
+  for c = 1, 3 do
+    quota[c] = math.min(quota[c], drop)
+    drop = drop - quota[c]
+  end
+  local j = 0
   for i = 1, n do
     local r = list[i]
-    local isSeen = type(r) == "table" and r.src == "seen"
-    if isSeen and dropSeen > 0 then
-      dropSeen = dropSeen - 1
-    elseif not isSeen and dropOther > 0 then
-      dropOther = dropOther - 1
+    local c = dropClass(r)
+    if quota[c] > 0 then
+      quota[c] = quota[c] - 1
     else
       j = j + 1
       list[j] = r
@@ -154,7 +171,8 @@ end
 
 -- Appends rec with the next id (trim past CAP). A held ref answers its id: replaced in place when rec's source ranks
 -- at least as high (carrying seen, seenAt and held, filling q, count and guid), else nothing changes and the second
--- answer is "kept".
+-- answer is "kept". When the trim would drop rec itself (a seen-only or told record onto a list full of records that
+-- outrank it), nothing is stored, no id is used and the answer is nil, "full".
 function R.Put(store, rec)
   local list = store.list
   if rec.ref ~= nil then
@@ -173,9 +191,13 @@ function R.Put(store, rec)
   end
   if not check("id", store.next) then return nil, "full" end
   rec.id = store.next
-  store.next = store.next + 1
   list[#list + 1] = rec
   trim(list)
+  if list[#list] ~= rec then -- the trim keeps the order, so a kept rec is still last
+    rec.id = nil
+    return nil, "full"
+  end
+  store.next = store.next + 1
   return rec.id
 end
 
@@ -249,7 +271,8 @@ function R.State(list, rec, keyFn)
   if rec.seen ~= nil then return "seen" end
   local mine = keyFn(rec.who)
   for _, r in ipairs(type(list) == "table" and list or {}) do
-    if type(r) == "table" and r ~= rec and r.src == "seen" and R.SameKill(r, rec) then
+    -- a seen-only row with no winner (a drop everyone passed) names nobody else
+    if type(r) == "table" and r ~= rec and r.src == "seen" and r.who ~= nil and R.SameKill(r, rec) then
       local theirs = keyFn(r.who)
       if theirs ~= mine then return "other", r.who end
     end
@@ -257,7 +280,7 @@ function R.State(list, rec, keyFn)
   return nil
 end
 
--- The newest unstruck council record whose keyFn(who) is key.
+-- The newest unstruck council record whose keyFn(who) is key, as { item, suffix, at, src }.
 function R.LastCouncil(list, key, keyFn)
   local best
   for _, r in ipairs(type(list) == "table" and list or {}) do
@@ -268,7 +291,7 @@ function R.LastCouncil(list, key, keyFn)
     end
   end
   if not best then return nil end
-  return { item = best.item, suffix = best.suffix, at = best.at }
+  return { item = best.item, suffix = best.suffix, at = best.at, src = best.src }
 end
 
 -- A new store: every record rebuilt from the LOOT-FORMAT.md fields and re-checked; broken, duplicate-id and
@@ -284,7 +307,11 @@ function R.Prune(store, now, quality)
           and (type(now) ~= "number" or (now - at <= R.KEEP and at <= now + R.AHEAD)) then
         local rec = { id = id, at = at, item = check("item", r.item), src = check("src", r.src), who = check("who", r.who) }
         for _, f in ipairs(KEEPS) do rec[f] = check(f, r[f]) end
-        if rec.item and rec.src and hasWinner(rec) then
+        -- seen "hist" needs the drop's key: without it a decision record is no longer seen, and a seen-only row is
+        -- dropped (with no winner it would act as a drop everyone passed)
+        local keyless = rec.seen == "hist" and rec.hist == nil
+        if keyless then rec.seen, rec.seenAt = nil, nil end
+        if rec.item and rec.src and hasWinner(rec) and not (keyless and rec.src == "seen") then
           if id > top then top = id end
           if rec.src == "seen" and type(quality) == "function" then
             local q = check("q", quality(rec.item))
@@ -302,6 +329,7 @@ function R.Prune(store, now, quality)
   if nextId <= top then nextId = top + 1 end
   local out = { next = nextId, list = trim(kept) }
   if type(old.listen) == "boolean" then out.listen = old.listen end
+  if type(old.history) == "boolean" then out.history = old.history end
   return out
 end
 
@@ -391,6 +419,41 @@ function R.ListenLine(on, c)
   return string.format("listener %s: %d lines seen, %d records made, %d lines hidden, %d lines skipped",
     on and "on" or "off", tonumber(c.seen) or 0, tonumber(c.made) or 0, tonumber(c.hidden) or 0,
     tonumber(c.skipped) or 0)
+end
+
+-- The loot history's sentence for the counters line.
+function R.HistoryLine(on, c)
+  c = type(c) == "table" and c or {}
+  return string.format("history %s: %d drop events, %d drops read, %d records made, %d completed, %d hidden, %d waiting",
+    on and "on" or "off", tonumber(c.events) or 0, tonumber(c.read) or 0, tonumber(c.made) or 0,
+    tonumber(c.completed) or 0, tonumber(c.hidden) or 0, tonumber(c.waiting) or 0)
+end
+
+-- ---------- the game's loot history ----------
+
+-- The key of one history drop, "<encounter>:<loot list key>", for two whole numbers from 0 to 2^31-1; else nil.
+function R.HistKey(enc, k)
+  if not int(enc, 0, R.MAXID) or not int(k, 0, R.MAXID) then return nil end
+  return string.format("%d:%d", enc, k)
+end
+
+-- The game's roll states that say how (EncounterLootDropRollState): 0 main spec, 1 off spec, 3 greed. Transmog, no
+-- roll and pass give no how.
+local HOWOF = { [0] = "ms", [1] = "os", [3] = "greed" }
+
+-- One history drop d = { winner = { name, state, roll }, allPassed }, every value already plain: "won", how, roll;
+-- "passed", "de" (everyone passed); "open" (no winner yet: allPassed is a plain false); "hidden" (not a table, a
+-- winner with no name, or no winner and an allPassed that is not a boolean: the game hid it).
+function R.HistoryRead(d)
+  if type(d) ~= "table" then return "hidden" end
+  local w = d.winner
+  if w ~= nil then
+    if type(w) ~= "table" or type(w.name) ~= "string" or w.name == "" then return "hidden" end
+    return "won", HOWOF[w.state], check("roll", w.roll)
+  end
+  if d.allPassed == true then return "passed", "de" end
+  if d.allPassed == false then return "open" end
+  return "hidden"
 end
 
 -- ---------- the loot line ----------
@@ -536,14 +599,22 @@ function R.Worth(list, item, suffix, q, at)
 end
 
 -- A seen-only record from a sighting s = { item, suffix, count, q, who, guid, at, seen, enc }, made and hung as Make.
+-- A history drop (seen "hist") also needs its key s.hist and keeps s.how and s.roll; no other sighting keeps the three.
 function R.Sighting(s, now, pulls, inRaid)
   if type(s) ~= "table" then return nil, "table" end
   local seen = check("seen", s.seen)
   if not seen then return nil, "seen" end
-  local rec, why = R.Make({ item = s.item, suffix = s.suffix, count = s.count, q = s.q, who = s.who, guid = s.guid,
-    at = s.at, enc = s.enc }, now, pulls, inRaid)
+  local t = { item = s.item, suffix = s.suffix, count = s.count, q = s.q, who = s.who, guid = s.guid, at = s.at,
+    enc = s.enc }
+  local hist
+  if seen == "hist" then
+    hist = check("hist", s.hist)
+    if not hist then return nil, "hist" end
+    t.how, t.roll = s.how, s.roll
+  end
+  local rec, why = R.Make(t, now, pulls, inRaid)
   if not rec then return nil, why end
-  rec.src, rec.seen, rec.seenAt = "seen", seen, rec.at
+  rec.src, rec.seen, rec.seenAt, rec.hist = "seen", seen, rec.at, hist
   return rec
 end
 
@@ -578,10 +649,28 @@ local function sameWho(a, b, keyFn)
   return keyEq(a.who, b.who, keyFn)
 end
 
+-- Two records of one drop when the game's history is one of the sources: the same kill, or (for a client that holds
+-- no kill for one of them, or when the history's encounter matches no kill) the same item and suffix within
+-- SEENWINDOW, by the time each was seen (a record no listener saw yet: its at). A history read can come long after
+-- the chat line, so the 10 s alone would be too short.
+local function sameDrop(a, b)
+  if a.item ~= b.item or a.suffix ~= b.suffix then return false end
+  if R.SameKill(a, b) then return true end
+  local ta = finite(a.seenAt) and a.seenAt or a.at
+  local tb = finite(b.seenAt) and b.seenAt or b.at
+  return finite(ta) and finite(tb) and math.abs(ta - tb) <= R.SEENWINDOW
+end
+
 -- A decision record dec and a seen-only record s of one drop: "same" winner, "held" (the receiver is dec's from), or
--- nil; an already paired dec never pairs. The second answer: copy no guid.
+-- nil; an already paired dec never pairs. One drop: the same kill, or sameDrop when either carries a history key.
+-- The second answer: copy no guid.
 local function partner(dec, s, keyFn)
-  if dec.seen ~= nil or dec.held == true or not R.SameKill(dec, s) then return nil end
+  if dec.seen ~= nil or dec.held == true then return nil end
+  if dec.hist ~= nil or s.hist ~= nil then
+    if not sameDrop(dec, s) then return nil end
+  elseif not R.SameKill(dec, s) then
+    return nil
+  end
   local same, bare = sameWho(dec, s, keyFn)
   if same then return "same", bare end
   if dec.from ~= nil and keyEq(dec.from, s.who, keyFn) then return "held", true end
@@ -592,32 +681,125 @@ local function absorb(dec, s, held, noGuid)
   dec.seen, dec.seenAt = s.seen, s.seenAt
   if dec.q == nil then dec.q = s.q end
   if dec.count == nil then dec.count = s.count end
+  if dec.hist == nil then dec.hist = s.hist end
   if held then dec.held = true end
   if not held and not noGuid and dec.guid == nil then dec.guid = s.guid end
 end
 
--- r, already seen by the other listener within SEENWINDOW: same item and suffix, and the same receiver (r's from
--- when r is held, else r's winner). A saved r with a broken at or seenAt is never a twin.
+-- r, already seen by another listener: same item and suffix, and the same receiver (r's from when r is held, else
+-- r's winner). Seen by the chat line or the encounter event: within SEENWINDOW. Seen only by the game's history so
+-- far: the same drop (sameDrop). A saved r with a broken at or seenAt is never a twin.
 local function twin(r, s, keyFn)
   if r.seen == nil or r.seen == s.seen or r.item ~= s.item or r.suffix ~= s.suffix
-      or not finite(r.at) or not finite(s.at)
-      or not finite(r.seenAt) or not finite(s.seenAt) or math.abs(r.seenAt - s.seenAt) > R.SEENWINDOW then
+      or not finite(r.at) or not finite(s.at) or not finite(r.seenAt) or not finite(s.seenAt) then
+    return false
+  end
+  if r.seen == "hist" then
+    if not sameDrop(r, s) then return false end
+  elseif math.abs(r.seenAt - s.seenAt) > R.SEENWINDOW then
     return false
   end
   if r.held == true then return keyEq(r.from, s.who, keyFn), true end
   return sameWho(r, s, keyFn)
 end
 
+-- r is a history-only record of a drop everyone passed (no winner yet) and s a record of that drop: a sighting (its
+-- receiver picked the item up) or a decision record (it gave the item out).
+local function passedTwin(r, s)
+  return r.src == "seen" and r.seen == "hist" and r.who == nil and finite(r.at) and finite(s.at)
+    and finite(r.seenAt) and sameDrop(r, s)
+end
+
+-- s folds into r. seen: the chat line and the encounter event together are "enc"; a record only the history saw
+-- takes the listener's. A history-only row that hangs on no kill takes the sighting's kill. A row of a drop everyone
+-- passed (no winner) takes the receiver and the sighting's times: its own were the pass, not the pick-up.
 local function fold(r, s, noGuid)
   if r.src == "seen" then
-    if s.seen == "enc" then r.enc, r.boss, r.pull = s.enc, s.boss, s.pull end
-    if s.at < r.at then r.at = s.at end
+    if s.seen == "enc" or (r.seen == "hist" and r.pull == nil and s.pull ~= nil) then
+      r.enc, r.boss, r.pull = s.enc, s.boss, s.pull
+    end
+    if r.who == nil then
+      r.who, r.at, r.seenAt = s.who, s.at, s.seenAt
+    elseif s.at < r.at then
+      r.at = s.at
+    end
   end
-  r.seen = "enc"
+  r.seen = r.seen == "hist" and s.seen or "enc"
   if s.seenAt < r.seenAt then r.seenAt = s.seenAt end
   if r.q == nil then r.q = s.q end
   if r.count == nil then r.count = s.count end
   if r.held ~= true and not noGuid and r.guid == nil then r.guid = s.guid end
+end
+
+-- A history drop rec (seen "hist") into the list. In order:
+-- 1. the drop is already held (the same key within ENCWINDOW): nothing changes;
+-- 2. a decision record of the drop with no key: an unpaired one pairs as with any sighting; a paired one of the same
+--    receiver only takes the key;
+-- 3. a drop everyone passed (no winner): the first decision record of the drop with no key takes the key, whatever
+--    its winner (the council gave it out), and is not marked seen;
+-- 4. a sighting of the drop with no key: completed in place (the key, how, roll; the history's kill when the row
+--    hangs on none, or over a chat-only row when the history has one); a passed drop takes any receiver's sighting
+--    and leaves its times;
+-- 5. else appended, Rare and up only.
+local function mergeHistory(store, rec, keyFn)
+  local list = store.list
+  for _, r in ipairs(list) do
+    if type(r) == "table" and r.hist == rec.hist and near(r, rec, R.ENCWINDOW) then return r.id, "known" end
+  end
+  for _, r in ipairs(list) do
+    if type(r) == "table" and r.src ~= "seen" and r.hist == nil then
+      if r.seen == nil and r.held ~= true then
+        local kind, bare = partner(r, rec, keyFn)
+        if kind then
+          absorb(r, rec, kind == "held", bare)
+          return r.id, kind
+        end
+      elseif rec.who ~= nil and sameDrop(r, rec) then
+        local same
+        if r.held == true then same = keyEq(r.from, rec.who, keyFn) else same = sameWho(r, rec, keyFn) end
+        if same then
+          r.hist = rec.hist
+          if finite(r.seenAt) and rec.seenAt < r.seenAt then r.seenAt = rec.seenAt end
+          return r.id, "mark"
+        end
+      end
+    end
+  end
+  local passed = rec.who == nil
+  if passed then
+    for _, r in ipairs(list) do
+      if type(r) == "table" and r.src ~= "seen" and r.hist == nil and sameDrop(r, rec) then
+        r.hist = rec.hist
+        return r.id, "mark"
+      end
+    end
+  end
+  for _, r in ipairs(list) do
+    if type(r) == "table" and r.src == "seen" and r.hist == nil and finite(r.at) and finite(r.seenAt)
+        and sameDrop(r, rec) then
+      local same, bare = true, false
+      if not passed then same, bare = sameWho(r, rec, keyFn) end
+      if same then
+        r.hist = rec.hist
+        if r.how == nil then r.how = rec.how end
+        if r.roll == nil then r.roll = rec.roll end
+        if (r.pull == nil and r.enc == nil) or (r.seen == "chat" and rec.pull ~= nil) then
+          r.enc, r.boss, r.pull = rec.enc, rec.boss, rec.pull
+        end
+        if not passed then
+          if rec.at < r.at then r.at = rec.at end
+          if rec.seenAt < r.seenAt then r.seenAt = rec.seenAt end
+        end
+        if r.q == nil then r.q = rec.q end
+        if not bare and r.guid == nil then r.guid = rec.guid end
+        return r.id, "done"
+      end
+    end
+  end
+  if not R.Rare(rec.q) then return nil, "quality" end
+  local id, why = R.Put(store, rec)
+  if not id then return nil, why end
+  return id, "new"
 end
 
 -- The one entry for a new record (LOOT-FORMAT.md, the Merge table): a held ref first (Put's rule), then a partner,
@@ -644,6 +826,19 @@ function R.Merge(store, rec, keyFn)
         end
       end
     end
+    -- the history's row of a drop everyone passed (no winner yet): this decision gave it out. It takes the row's id,
+    -- position and key, and is not marked seen (the history saw no receiver).
+    for i, r in ipairs(list) do
+      if type(r) == "table" and passedTwin(r, rec) then
+        rec.id = r.id
+        if rec.hist == nil then rec.hist = r.hist end
+        if rec.q == nil then rec.q = r.q end
+        list[i] = rec
+        return rec.id, "passed"
+      end
+    end
+  elseif rec.seen == "hist" then
+    return mergeHistory(store, rec, keyFn)
   else
     for _, r in ipairs(list) do
       if type(r) == "table" and r.src ~= "seen" then
@@ -661,6 +856,12 @@ function R.Merge(store, rec, keyFn)
           fold(r, rec, bare)
           return r.id, "twin"
         end
+      end
+    end
+    for _, r in ipairs(list) do
+      if type(r) == "table" and passedTwin(r, rec) then
+        fold(r, rec, false)
+        return r.id, "twin"
       end
     end
     if not R.Rare(rec.q) then return nil, "quality" end
@@ -732,7 +933,8 @@ function R.Marks(list, keyFn)
       if r.held == true then m.state = "held" elseif r.seen ~= nil then m.state = "seen" end
       if mine or m.state == nil then
         for _, o in ipairs(g) do
-          if o ~= r and (o.src == "seen") ~= mine and R.SameKill(o, r) and k(o) ~= k(r) then
+          if o ~= r and (o.src == "seen") ~= mine and (mine or o.who ~= nil) and R.SameKill(o, r)
+              and k(o) ~= k(r) then
             if mine then m.award = o else m.state, m.other = "other", o.who end
             break
           end

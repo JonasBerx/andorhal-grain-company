@@ -4,9 +4,11 @@ local addonName = ... -- this addon's folder name, matched by ns.OnBlockedEvent
 
 -- The officers' tools' logic (the invite plan and click, the invite lists' acting side, the Tonight lists, the whisper;
 -- Signups.lua and InvitesView.lua draw them), the soft-reserve Share rules, the raid-day reminder, the invite batch and
--- ns.Demo. Nothing here invites, converts, whispers or shares without a click: InviteClick, ShareClick and Whisper run
--- only from OnClick. A whisper only fills the chat box (GuildSync.OpenWhisper sends nothing); Share only fills the chat
--- box too (ns.OpenChat): the module sends nothing, the player presses Enter. In demo every action is inert. The
+-- ns.Demo. Nothing acts without a click but one thing: a guild member's keyword whisper gets one invite, and only
+-- while the saved option and the night's switch (a Keyword click; both off by default) are on. InviteClick,
+-- ShareClick, Whisper, KeywordClick and KeywordAnnounce run only from OnClick. A whisper only fills the chat box
+-- (GuildSync.OpenWhisper sends nothing); Share and Announce only fill the chat box too (ns.OpenChat): the module
+-- sends nothing, the player presses Enter. In demo every action is inert. The
 -- reminder is one local chat line.
 
 local M, Rules = ns.M, ns.Rules
@@ -17,7 +19,7 @@ local DEMO_LINE = "demo: nothing happens here (demo data)"
 local COMBAT_LINE = "In combat: try again after the fight."
 local SOURCES = { roster = true, signups = true }
 local NOT_IN_GROUP = "Join the raid group to share"
-local MEMBER_WHY = "Only the raid leader, an assistant or an officer can share this."
+local MEMBER_WHY = ns.Text.LEADS_OFFICER
 
 local function now() return M.Compat.call("GetServerTime") or 0 end
 local function call(...) return M.Compat.call(...) end
@@ -56,32 +58,55 @@ end
 
 -- ---------- invite plan (pure) and click ----------
 
+local NO_ONE_MARKED = "No one left to invite: the others declined, are in another group or were not found."
+  .. " Use a row's Invite to ask again."
+
 -- inp: { complete, signups, me, batch, now, pending = { [key] = t }, member(name), inGroupOf(name), inRaid, inGroup,
--- leader (leader or assistant), partyFull } -> { kind = "invite", names } | { kind = "convert" } | { kind = "none", why }
+-- leader (leader or assistant), partyFull, size (the group's member count, me included, or nil),
+-- results = { [key] = kind } (optional: a marked sign-up is passed over) }
+-- -> { kind = "invite", names } | { kind = "convert", wanted, free } | { kind = "none", why }
+-- Free party seats: 0 when full; with size, 5 minus the larger of size and me plus the grouped sign-ups, minus fresh
+-- pending invites; without it, 4 minus grouped and pending sign-ups. In a party I lead, more wanted than free converts.
 function ns.InvitePlan(inp)
   if not inp.complete then return { kind = "none", why = "sign-ups still arriving" } end
-  if inp.inGroup and not inp.leader then return { kind = "none", why = "only the group leader or an assistant can invite" } end
-  if not inp.inRaid and inp.partyFull then return { kind = "convert" } end
+  if inp.inGroup and not inp.leader then return { kind = "none", why = ns.Text.LEADS_GROUP } end
   local pending, t = inp.pending or {}, inp.now or 0
-  local used, candidates = 0, {}
+  local results = inp.results or {}
+  local grouped, pendingOut, candidates, marked = 0, 0, {}, 0
   for _, s in ipairs(inp.signups or {}) do
     local name = s.character or ""
     local key = s.key or string.lower(name)
     if name ~= "" and key ~= inp.me then
       local fresh = pending[key] and t - pending[key] < INVITE_PENDING
-      if inp.inGroupOf(name) or fresh then
-        used = used + 1
+      if inp.inGroupOf(name) then
+        grouped = grouped + 1
+      elseif results[key] then
+        marked = marked + 1 -- declined, busy or not found this session: only a row's own Invite asks again
+      elseif fresh then
+        pendingOut = pendingOut + 1
       elseif INVITE_KINDS[s.kind] then
         local row = inp.member(name)
         if row and row.online then candidates[#candidates + 1] = row.name or name end
       end
     end
   end
-  local limit = inp.batch or 5
-  if not inp.inRaid then limit = math.min(limit, 4 - used) end
+  local free
+  if inp.partyFull then
+    free = 0
+  elseif type(inp.size) == "number" then
+    free = math.max(0, 5 - math.max(inp.size, 1 + grouped) - pendingOut)
+  else
+    free = math.max(0, 4 - grouped - pendingOut)
+  end
   if #candidates == 0 then
+    if marked > 0 then return { kind = "none", why = NO_ONE_MARKED } end
     return { kind = "none", why = "no one left to invite: every online primary or late sign-up is grouped or invited" }
   end
+  if not inp.inRaid and inp.inGroup and #candidates > free then
+    return { kind = "convert", wanted = #candidates, free = free }
+  end
+  local limit = inp.batch or 5
+  if not inp.inRaid then limit = math.min(limit, free) end
   if limit <= 0 then return { kind = "none", why = "the party seats are taken or invited: wait for answers" } end
   local names = {}
   for i = 1, math.min(limit, #candidates) do names[i] = candidates[i] end
@@ -89,9 +114,20 @@ function ns.InvitePlan(inp)
 end
 
 local pending = {} -- key -> time of the invite, this session only
+-- 57 wave 4, this session only, never saved or sent: results key -> "declined" | "busy" | "notfound" (from the
+-- invite's system line), invitedBy key -> true for every player this client invited.
+local results, invitedBy = {}, {}
 -- The blocked-action guard (ADDON_ACTION_BLOCKED / _FORBIDDEN): clicking is true only while the invite loop runs,
 -- blocked holds what the game blocked during it, lastClick the keys the last click marked and when.
 local clicking, blocked, lastClick = false, nil, nil
+-- An ask to convert succeeded in this party and nothing since has seen the group as anything but a party (this
+-- session only). Cleared by a click in a raid or alone, and by ns.OnGroupEvent when the group is not a party.
+local convertAsked = false
+local CONVERT_ASKED = "Asked the game to convert the party to a raid: more players are wanted than the party has seats."
+  .. " Click again to invite once it is a raid."
+local CONVERT_REPEAT = "Asked the game to convert the party to a raid. It was asked before in this party and the group"
+  .. " is a party now: if it does not become a raid, convert by hand."
+local CONVERT_NOT_ALLOWED = "The game does not allow converting this party to a raid right now: convert by hand."
 
 -- One click: read the group, plan, act. With signup (a row's Invite) it plans over that one sign-up with a batch
 -- of 1; with st (ns.InviteState) over its wanted rows in order (InviteRules.AsSignups). Nothing in combat.
@@ -101,18 +137,23 @@ function ns.InviteClick(ev, signup, st)
   local lock = call("InCombatLockdown")
   if lock ~= false then return COMBAT_LINE end -- no answer counts as combat (Group.lua's rule)
   local g = groupState()
+  if g.inRaid or not g.inGroup then convertAsked = false end
   local t = now()
+  local size = call("GetNumGroupMembers")
   local R = ns.InviteRules
   local list = signup and { signup } or (st and type(R) == "table" and type(R.AsSignups) == "function" and R.AsSignups(st)) or ev.signups
   local action = ns.InvitePlan({
     complete = ev.complete, signups = list, me = ns.MyKey(),
     batch = signup and 1 or (ns.DB().batch or 5), now = t, pending = pending,
+    results = (not signup) and results or nil, -- a row's own Invite asks a marked player again
     member = function(name) return ns.Member(name) end,
     inGroupOf = inGroupOf,
-    inRaid = g.inRaid, inGroup = g.inGroup, leader = g.leader or g.assist, partyFull = g.partyFull,
+    inRaid = g.inRaid, inGroup = g.inGroup, leader = g.leader or g.assist, partyFull = g.partyFull, size = size,
   })
   if action.kind == "convert" then
-    -- Report conversion only when the call ran (f1496): ConvertToRaid may be missing or throw.
+    local allowed = call("C_PartyInfo.AllowedToDoPartyConversion", true)
+    if allowed == false then return CONVERT_NOT_ALLOWED end -- no answer (the call missing) does not block the ask
+    -- Report the ask only when the call ran (f1496): ConvertToRaid may be missing or throw.
     -- The same blocked guard as the invite loop: a block during the call is reported, not claimed.
     blocked, clicking, lastClick = nil, true, nil -- a later block must not clear an earlier click's marks
     local good, ran = pcall(M.Compat.Try, "C_PartyInfo.ConvertToRaid")
@@ -122,7 +163,9 @@ function ns.InviteClick(ev, signup, st)
     if not ran then
       return "Converting to a raid is not available on this client: convert by hand."
     end
-    return "The party is full: converted to a raid. Click again to invite."
+    local line = convertAsked and CONVERT_REPEAT or CONVERT_ASKED -- a request: the game may refuse it silently
+    convertAsked = true
+    return line
   end
   if action.kind ~= "invite" then return action.why end
   -- Only names the client took count as invited (f1473): InviteUnit is optional and may be missing or throw.
@@ -141,15 +184,17 @@ function ns.InviteClick(ev, signup, st)
     for _, name in ipairs(invited) do
       local k = keyOf(name)
       pending[k] = t
+      invitedBy[k], results[k] = true, nil
       keys[#keys + 1] = k
     end
   end
   lastClick = { keys = keys, t = t }
   if blocked then return "The game blocked " .. blocked .. ": invite by hand." end
   if #invited == 0 then return "The invite is not available on this client: invite by hand." end
-  return "Invited " .. #invited .. ": " .. ns.Escape(table.concat(invited, ", "))
-    .. ". The party count cannot see members who did not sign up: if the game refuses invites, click again to"
-    .. " convert to a raid."
+  local line = "Invited " .. #invited .. ": " .. ns.Escape(table.concat(invited, ", ")) .. "."
+  if type(size) == "number" or g.inRaid then return line end -- the size counts members who did not sign up
+  return line .. " The party count cannot see members who did not sign up: if the game refuses invites, click again"
+    .. " to convert to a raid."
 end
 
 -- ---------- ticket 57: the invite lists' acting side (InviteRules.lua holds the rules) ----------
@@ -222,8 +267,251 @@ function ns.InviteState(ev, t)
   return st
 end
 
--- ADDON_ACTION_BLOCKED / _FORBIDDEN (Raids.lua routes them here). Only this addon or the hub counts. During an invite
--- click it is recorded (the click then marks nobody); up to INVITE_PENDING after one it clears that click's marks.
+-- ---------- 57 wave 4: invite results (stage 6) ----------
+
+-- A client global string by name (_G[name]); nil when the client has none. Tests replace ns.ClientString.
+function ns.ClientString(name) return _G[name] end
+
+-- A system line (Chat.lua hands over plain strings only) answering an invite this client sent in this session:
+-- clears the pending mark at once and marks declined, busy or not found; joined clears any mark. Inert in demo.
+local function onSystem(text)
+  if demo() then return end
+  local R = ns.InviteRules
+  local m = R.MatchResult(text, ns.ClientString)
+  if not m then return end
+  local k = keyOf(m.name) -- the hub key cuts the realm
+  if not invitedBy[k] then return end
+  pending[k] = nil
+  results[k] = (m.kind ~= "joined") and m.kind or nil
+  M.RefreshPage()
+end
+if type(ns.OnChat) == "function" then ns.OnChat("system", onSystem) end
+
+-- "declined" | "busy" | "notfound" | nil for key, this session only; always nil in demo.
+function ns.InviteResult(key)
+  if demo() then return nil end
+  return results[key]
+end
+
+-- ---------- 57 wave 4: keyword invites (stage 3) ----------
+-- Two gates, both off by default: the saved option (invite.allowKeyword == true) and the night's switch (memory only,
+-- one raid at a time, set by a KeywordClick). Only while both are on does a whisper's payload get read.
+
+local KW_OFF = "Keyword invites are off."
+local KW_REFUSE_OPTION = "Keyword invites are switched off in the options."
+local KW_NOT_TONIGHT = "This raid is not tonight: keyword invites stay off."
+local KW_ENDED = "This raid has ended: keyword invites stay off."
+local KW_NOT_LEADER = ns.Text.LEADS_GROUP
+local KW_TAIL = ": a guild member on tonight's list who whispers \""
+local MISSING_KW = "Raids: the invite is not available on this client: keyword invites are off. Invite by hand."
+local ENDED_LINE = "Raids: the raid has ended: keyword invites are off."
+local LEFT_LINE = "Raids: you left the group: keyword invites are off."
+local GONE_KW_LINE = "Raids: this raid is no longer in the list: keyword invites are off."
+local OPTION_OFF_LINE = "Raids: keyword invites are switched off in the options."
+local SECRET_LINE = "Raids: A whisper could not be read: the game hides chat text from addons in some places"
+  .. " (instances, boss fights). Invite by hand there."
+local ANNOUNCE_OFF = "Keyword invites are off: switch them on first."
+local SLASH_BAD = "Raids: the keyword is 1 to 20 characters, with no space and no |."
+local function blockedKw(f)
+  return "Raids: the game blocked " .. noPipes(f) .. ": keyword invites are off. Invite by hand."
+end
+
+local kw -- nil, or { id, grouped } for the one raid whose switch is on
+local kwLast -- { key, t } of the last keyword invite
+local asked = {} -- raid id -> ordered { { name, key } }, each player once
+local secretSaid = false
+
+local function idOf(ev) return ev.key or ev.id end
+local function ended(ev, t) return not ev.finish or t >= ev.finish end -- a nil finish counts as ended
+
+-- The store's record of the raid that is on (it may have changed since the click), or nil when it dropped out.
+local function currentEv()
+  local view = type(ns.View) == "function" and ns.View() or nil
+  for _, e in ipairs(type(view) == "table" and view.events or {}) do
+    if idOf(e) == kw.id then return e end
+  end
+  return nil
+end
+
+local function allowed()
+  local inv = ns.DB().invite
+  return type(inv) == "table" and inv.allowKeyword == true
+end
+
+-- The saved keyword when valid, else "inv"; every read of the keyword goes through here.
+local function keyword()
+  local inv = ns.DB().invite
+  local w = type(inv) == "table" and ns.InviteRules.KeywordWord(inv.keyword) or nil
+  return w or "inv"
+end
+
+local function save(field, v)
+  local db = ns.DB()
+  if type(db.invite) ~= "table" then db.invite = {} end
+  db.invite[field] = v
+end
+
+-- Switches the keyword off, says line (local only) when given, redraws.
+local function off(line)
+  kw, kwLast = nil, nil
+  if line then ns.Say(line) end
+  M.RefreshPage()
+end
+
+-- "allowKeyword" (boolean; false clears an active switch) | "keyword" (InviteRules.KeywordWord) -> true | nil, why
+function ns.SetInviteOption(name, v)
+  if name == "allowKeyword" then
+    if type(v) ~= "boolean" then return nil, "allowKeyword is true or false" end
+    save("allowKeyword", v)
+    if v == false and kw then off(OPTION_OFF_LINE) end
+    return true
+  elseif name == "keyword" then
+    local w, why = ns.InviteRules.KeywordWord(v)
+    if not w then return nil, why end
+    save("keyword", w)
+    return true
+  end
+  return nil, "unknown invite option"
+end
+
+-- One click on ev's Keyword button. Turning off the raid that is on comes first and is never refused.
+function ns.KeywordClick(ev)
+  local id = idOf(ev)
+  if kw and kw.id == id then
+    off()
+    return KW_OFF
+  end
+  if demo() then return DEMO_LINE end
+  if not allowed() then return KW_REFUSE_OPTION end
+  local t = now()
+  if not tonight(ev, t, date) then return KW_NOT_TONIGHT end
+  if ended(ev, t) then return KW_ENDED end
+  local g = groupState()
+  if g.inGroup and not (g.leader or g.assist) then return KW_NOT_LEADER end
+  local old = kw and currentEv() or nil
+  kw = { id = id, grouped = g.inGroup }
+  local tail = KW_TAIL .. keyword() .. "\" gets an invite."
+  local head = "Keyword invites are ON for " .. noPipes(ev.title)
+  if old then return head .. " and off for " .. noPipes(old.title) .. tail end
+  return head .. tail
+end
+
+-- Read only (the page calls it while drawing): never redraws, speaks or switches off.
+function ns.KeywordState(ev)
+  local t, list = now(), {}
+  local on = kw ~= nil and kw.id == idOf(ev) and not ended(ev, t)
+  for _, a in ipairs(asked[idOf(ev)] or {}) do
+    -- an asker with a fresh invite or already in my group has had the answer: left out
+    local fresh = pending[a.key] and t - pending[a.key] < INVITE_PENDING
+    if not fresh and not inGroupOf(a.name) then list[#list + 1] = { name = a.name, key = a.key } end
+  end
+  return { allowed = allowed(), on = on, keyword = keyword(), asked = list }
+end
+
+-- One click: fills the chat box with the guild line; never sends. nil when the box opened, else a line.
+function ns.KeywordAnnounce(ev)
+  if demo() then return DEMO_LINE end
+  if not ns.KeywordState(ev).on then return ANNOUNCE_OFF end
+  local prefix, tail = "/g Invites for ", ": whisper me \"" .. keyword() .. "\""
+  local text = prefix .. ns.Codec.Clean(noPipes(ev.title), math.max(0, CHAT_MAX - #prefix - #tail)) .. tail
+  if ns.OpenChat(text) then return nil end
+  return "copy this into guild chat: " .. ns.Escape(text)
+end
+
+-- The keyword slash: no argument prints the keyword; a word sets it. Returns the line, also said once.
+function ns.KeywordSlash(arg)
+  local line
+  if arg == nil or (type(arg) == "string" and string.match(arg, "^%s*$")) then
+    line = "Raids: the invite keyword is \"" .. keyword() .. "\"."
+  elseif ns.SetInviteOption("keyword", arg) then
+    line = "Raids: the invite keyword is now \"" .. keyword() .. "\"."
+  else
+    line = SLASH_BAD
+  end
+  ns.Say(line)
+  return line
+end
+
+-- Lists a player who asked but may not be invited now, once per raid; nothing else.
+local function ask(name, k)
+  local list = asked[kw.id] or {}
+  asked[kw.id] = list
+  for _, a in ipairs(list) do if a.key == k then return end end
+  list[#list + 1] = { name = name, key = k }
+  M.RefreshPage()
+end
+
+-- CHAT_MSG_WHISPER (Raids.lua routes it here; the event is never compared). Reads the payload only while both gates
+-- are on, through Compat.Plain; a secret or non-string text or sender is dropped. The exact keyword from a guild
+-- member who may be invited gets one InviteUnit under the blocked guard; one who may not is listed. Never converts,
+-- whispers back or posts.
+function ns.OnWhisperEvent(event, text, sender)
+  if not kw then return end
+  if demo() then return end
+  if not allowed() then return off(OPTION_OFF_LINE) end
+  local ev = currentEv()
+  if not ev then return off(GONE_KW_LINE) end
+  local t = now()
+  if ended(ev, t) then return off(ENDED_LINE) end
+  local plain = GuildSync.Compat.Plain(text)
+  local who = GuildSync.Compat.Plain(sender)
+  if type(plain) ~= "string" or type(who) ~= "string" then
+    if not secretSaid then
+      secretSaid = true
+      ns.Say(SECRET_LINE)
+    end
+    return
+  end
+  local R = ns.InviteRules
+  if not R.KeywordMatch(plain, keyword()) then return end
+  local row = ns.Member(who)
+  if type(row) ~= "table" or type(row.name) ~= "string" then return end
+  local name = row.name -- from here on only the guild row's own name is used
+  local senderRealm, rowRealm = string.match(who, "%-(.+)$"), string.match(name, "%-(.+)$")
+  if senderRealm and string.lower(senderRealm) ~= string.lower(rowRealm or "") then return end -- another player
+  local k = keyOf(name)
+  if k == ns.MyKey() or inGroupOf(name) or (pending[k] and t - pending[k] < INVITE_PENDING) then return end
+  local wanted = false
+  for _, w in ipairs(ns.InviteState(ev, t).list or {}) do
+    if w.key == k then wanted = true end
+  end
+  if not wanted or results[k] then return ask(name, k) end -- a marked player is asked again only from the row
+  local lock = call("InCombatLockdown")
+  if lock ~= false then return ask(name, k) end -- no answer counts as combat
+  local g = groupState()
+  local size = call("GetNumGroupMembers")
+  local fresh = 0
+  for _, at in pairs(pending) do
+    if t - at < INVITE_PENDING then fresh = fresh + 1 end
+  end
+  if g.inRaid then
+    if type(size) ~= "number" or size + fresh >= 40 then return ask(name, k) end
+  elseif math.max(type(size) == "number" and size or 1, 1) + fresh >= 5 then
+    return ask(name, k)
+  end
+  local action = ns.InvitePlan({ complete = true, signups = { { character = name, key = k, kind = "primary" } },
+    me = ns.MyKey(), batch = 1, now = t, pending = pending, results = nil,
+    member = function(n) return ns.Member(n) end, inGroupOf = inGroupOf,
+    inRaid = g.inRaid, inGroup = g.inGroup, leader = g.leader or g.assist, partyFull = g.partyFull, size = size })
+  if action.kind ~= "invite" then return ask(name, k) end
+  blocked, clicking = nil, true
+  local good, ran = pcall(M.Compat.Try, "C_PartyInfo.InviteUnit", name)
+  clicking = false
+  if not good then
+    off()
+    error(ran, 0)
+  end
+  if blocked then return off(blockedKw(blocked)) end
+  if not ran then return off(MISSING_KW) end
+  pending[k] = t
+  invitedBy[k], results[k] = true, nil
+  kwLast = { key = k, t = t }
+  M.RefreshPage()
+end
+
+-- ADDON_ACTION_BLOCKED / _FORBIDDEN (Raids.lua routes them here). Only this addon or the hub counts. During an invite,
+-- convert or sort click it is recorded (an invite click then marks nobody, a sort pass stops); up to INVITE_PENDING
+-- after an invite click it clears that click's marks.
 function ns.OnBlockedEvent(event, addon, func)
   local a = GuildSync.Compat.Plain(addon)
   local f = GuildSync.Compat.Plain(func)
@@ -233,9 +521,19 @@ function ns.OnBlockedEvent(event, addon, func)
     blocked = noPipes(f)
     return
   end
-  if lastClick and now() - lastClick.t < INVITE_PENDING then
+  local t = now()
+  local click = lastClick and t - lastClick.t < INVITE_PENDING
+  if click then
     for _, k in ipairs(lastClick.keys) do pending[k] = nil end
     lastClick = nil
+  end
+  -- The event does not name the blocked call: a fresh keyword invite always counts, and its one line covers a fresh
+  -- click's marks cleared above.
+  if kwLast and t - kwLast.t < INVITE_PENDING then
+    pending[kwLast.key] = nil
+    return off(blockedKw(f))
+  end
+  if click then
     ns.Say("Raids: the game blocked " .. noPipes(f) .. ": invite by hand.") -- one local line, never sent
     M.RefreshPage()
   end
@@ -258,15 +556,101 @@ function ns.CopyMissing(ev)
   return "copy this into " .. (kind == "raid" and "raid" or "party") .. " chat: " .. ns.Escape(text)
 end
 
+local SORT_NOT_ROSTER = "Sort groups follows the linked roster: switch the list to From roster first."
+local SORT_NO_RAID = ns.Text.NO_RAID
+local SORT_NOT_LEADER = ns.Text.LEADS
+local SORT_UNREAD = "The raid could not be read: try again."
+local SORT_MATCH = "The groups already match the roster."
+local SORT_NO_CALL = "Moving players is not available on this client: move them by hand."
+
+-- One click (ev needs ev.lineup): moves the raid's members toward the linked roster's groups, one planner pass
+-- (InviteRules.SortPlan) sent in its order; never queued or repeated, nothing in combat. The line reports the moves
+-- sent, never moves arrived. Returns the result line.
+function ns.SortClick(ev)
+  if demo() then return DEMO_LINE end
+  local lock = call("InCombatLockdown")
+  if lock ~= false then return COMBAT_LINE end -- no answer counts as combat (Group.lua's rule)
+  if ns.InviteSource(ev) ~= "roster" then return SORT_NOT_ROSTER end -- "roster" implies a lineup
+  local kind = ns.GroupKind()
+  if kind ~= "raid" then return SORT_NO_RAID end
+  local g = groupState()
+  if not (g.leader or g.assist) then return SORT_NOT_LEADER end
+  local rows, why = ns.RaidRoster()
+  if type(rows) ~= "table" or why ~= nil then return SORT_UNREAD end
+  local raid = {}
+  for i, r in ipairs(rows) do
+    local index = tonumber(type(r.unit) == "string" and r.unit:match("^raid(%d+)$") or nil)
+    if not index then return SORT_UNREAD end
+    raid[i] = { key = r.key, index = index, group = r.group }
+  end
+  local n = call("GetNumGroupMembers")
+  if type(n) ~= "number" then return SORT_UNREAD end
+  if #rows < math.min(n, 40) then
+    return "The raid list is still loading (" .. #rows .. " of " .. n .. " read): try again in a moment."
+  end
+  local R = ns.InviteRules
+  local plan = R.SortPlan(raid, R.Wanted(ev, "roster", keyOf).list, math.min(#ev.lineup.groups, 8))
+  local total = #plan.moves
+  if total == 0 then
+    local st = ns.InviteState(ev)
+    local wrong = st.counts and st.counts.wrong or 0
+    if wrong == 0 then return SORT_MATCH end
+    return "Nothing can be moved from here for the " .. wrong .. " in the wrong group: move them by hand."
+  end
+  -- The same blocked guard as the invite and convert clicks: a block stops the pass and is reported.
+  local sent = 0
+  blocked, clicking, lastClick = nil, true, nil
+  local good, err = pcall(function()
+    for _, mv in ipairs(plan.moves) do
+      local ran
+      if mv.kind == "swap" then
+        ran = M.Compat.Try("SwapRaidSubgroup", mv.index, mv.other)
+      else
+        ran = M.Compat.Try("SetRaidSubgroup", mv.index, mv.group)
+      end
+      if not ran or blocked then return end
+      sent = sent + 1
+    end
+  end)
+  clicking = false
+  if not good then error(err, 0) end
+  if blocked then
+    return "The game blocked " .. blocked .. " after " .. sent .. " of " .. total .. " moves: move the rest by hand."
+  end
+  if sent == 0 then return SORT_NO_CALL end
+  if sent < total then
+    return "Sent " .. sent .. " of " .. total .. " group moves, then the game had no move call: move the rest by hand."
+  end
+  return "Sent " .. sent .. " group move" .. (sent == 1 and "" or "s")
+    .. ". The wrong-group count updates when the game moves them: click again while any are left."
+end
+
 local lastGroupRedraw -- when OnGroupEvent last asked for a redraw
--- GROUP_ROSTER_UPDATE: one page redraw at most once a second, out of combat, on the Sign-ups or Groups tab. Reads no
--- group data, sends nothing.
+-- GROUP_ROSTER_UPDATE: first, while a convert ask is held (and only then, so no unit is read otherwise), in any
+-- combat state and on any tab, the ask is cleared unless the group is a party (ns.GroupKind, its only read); then,
+-- also before the combat return and only while the keyword switch is on, the keyword goes off when its raid has ended
+-- or when the player left the group after being in one; then one page redraw at most once a second, out of combat, on
+-- the Sign-ups, Groups or Tonight tab. Sends nothing.
 function ns.OnGroupEvent(event)
+  if convertAsked then
+    local kind = type(ns.GroupKind) == "function" and ns.GroupKind() or nil
+    if kind ~= "party" then convertAsked = false end
+  end
+  if kw then
+    local ev = currentEv()
+    if ev and ended(ev, now()) then
+      off(ENDED_LINE)
+    elseif groupState().inGroup then
+      kw.grouped = true
+    elseif kw.grouped then
+      off(LEFT_LINE)
+    end
+  end
   local lock = call("InCombatLockdown")
   if lock ~= false then return end
   local ps = ns.PageState
   local tab = type(ps) == "table" and ps.tab or nil
-  if tab ~= nil and tab ~= "signups" and tab ~= "groups" then return end
+  if tab ~= nil and tab ~= "signups" and tab ~= "groups" and tab ~= "tonight" then return end
   local t = now()
   if lastGroupRedraw and t - lastGroupRedraw < 1 then return end
   lastGroupRedraw = t

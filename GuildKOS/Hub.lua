@@ -79,8 +79,8 @@ local ok, answer = pcall(hub.RegisterModule, {
   version = "0.7.0",
   -- API 9 brings the purse (M.Credit) and M.Toast for the kill grain (issue 8); an API 4-8 hub keeps 0.6's page and
   -- gives no grain (ns.Hub.Credit answers "no purse"). API 10 brings M.Kit.Button for the mark form (issue 44 s3); an
-  -- API 9 hub keeps the page's own buttons
-  needs = (hub.API >= 10 and 10) or (hub.API >= 9 and 9) or 4,
+  -- API 9 hub keeps the page's own buttons. API 12 brings the officer check and the officer hooks (issue #148)
+  needs = (hub.API >= 12 and 12) or (hub.API >= 10 and 10) or (hub.API >= 9 and 9) or 4,
   apis = APIS,
   -- PLAYER_REGEN_DISABLED and _ENABLED re-check Mark my target on the page (issue 44 s3)
   events = { "NAME_PLATE_UNIT_ADDED", "UPDATE_MOUSEOVER_UNIT", "PLAYER_TARGET_CHANGED",
@@ -115,10 +115,20 @@ local ok, answer = pcall(hub.RegisterModule, {
     if ns.Spot and ns.Spot.Status then line = line .. "; " .. ns.Spot.Status() end
     return line
   end,
-  onLogin = function()
-    loggedIn = true
-    ns.Mark.Login(ns.Core.Now()) -- issue 44 s6: marks from before this login never ping
-  end,
+  onLogin = function() loggedIn = true end,
+  -- API 12 (issue #148): the marks waiting for this officer feed the hub's Needs block; nil while the roster is unread
+  officer = {
+    needs = function()
+      local officer, why = hub.Comm.OfficerCheck()
+      if not officer then return why == "officer" and 0 or nil end
+      if not ns.Store.Ready() then return nil end
+      local n = #ns.Mark.Waiting()
+      return n, n .. (n == 1 and " mark" or " marks") .. " to approve", function()
+        M.OpenPage()
+        ns.Page.ShowWaiting()
+      end
+    end,
+  },
   -- Esc > Options > AddOns > GuildSync > Kill on Sight. The hub makes the set inert under /gsync demo.
   settings = function(S)
     S.Checkbox("alerts", "Alerts on (banner and sound)", true,

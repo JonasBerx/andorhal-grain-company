@@ -2,14 +2,16 @@ local _, ns = ...
 if not ns.M then return end
 
 -- The Loot tab of the chosen raid (ticket 59): the drops this client recorded that the raid owns, under
--- their bosses in pull order, then Trash. ns.ShowLoot(ev) says when the tab shows (an owned drop, or
--- ns.WantLootTab(ev) exactly true); ns.DrawLoot(card, ev, layout, top, view) is called by RaidView.lua, and builds on
+-- their bosses in pull order, then Trash. ns.ShowLoot(ev) says when the tab shows (tonight's raid, or one that owns a
+-- drop); ns.DrawLoot(card, ev, layout, top, view) is called by RaidView.lua, and builds on
 -- the first draw with an ev. Two slots for later tickets: ns.DrawLootBar(bar, ev) above the list (60) and
 -- ns.DrawWants(box, ev, pick) under it (58), each under M.Safe (LOOT-FORMAT.md, "The slots"). In demo the drops are
 -- made up here from ns.DemoData()'s pulls and never saved. Every name and item name goes through ns.Escape.
 -- Corrections: for ns.MayEdit() a right-click on a drop opens one flat kit menu (the kit has no submenu, so
 -- Winner, How and Move to open a second menu), and the foot holds "Add a drop" and one input line with Save and
 -- Cancel. Rights and demo are checked again at every click; each change goes through ns.Loot.Change or ns.Loot.Add.
+-- An officer with a complete shared night (LootShare.lua) sees it merged with the own drops, under a "Shared by" line;
+-- a held-only row is imported (ns.LootShareImport) at its first correction. "Share with officers" is the only send.
 
 local M = ns.M
 local K = M.Kit
@@ -18,7 +20,8 @@ local R = ns.LootRules
 local SB = 22 -- the scrollbar's room on the right (ns.ScrollArea)
 local ROW_H, ICON, WORD_W = 34, 28, 96
 local DOT = " \194\183 "
-local EMPTY = "No loot recorded for this raid on this character."
+local EMPTY = ns.Text.NO_LOOT
+local EMPTY_ADD = " Add a drop adds one by hand." -- for whoever has Add a drop (ns.MayEdit)
 local NOTE = "Recorded by this client."
 local HELD = "picked up by the loot master"
 -- How it was won, as line 2 reads it; de and bank have none (the winner line already says it).
@@ -31,7 +34,8 @@ local NEEDS = "needs a reason"
 local WHO_MAY = "Only officers and the group's leader correct the loot log."
 local DEMO = "demo: corrections and added drops are not saved."
 local NOT_ITEM = "That is not an item: shift-click one, or type its id."
-local ADD_W, BTN_W, BOX_W, NOTE_W = 90, 64, 260, 150
+local ADD_W, BTN_W, BOX_W, NOTE_W, SHARE_W = 90, 64, 260, 150, 130
+local ARRIVING = "A shared night is still arriving."
 -- The input line's letter limit per field (Add a drop's steps by step name): the saved caps; an item link is longer.
 local LIMIT = { who = R.WHOCAP, why = R.WHYCAP, others = R.OTHERSCAP, item = 255 }
 
@@ -110,10 +114,13 @@ local function owns(groups)
   return false
 end
 
--- The tab shows for an owned drop or when ns.WantLootTab(ev) is exactly true. A cheap scan of the raid's window
--- (PullRules.WINDOW either side) comes first, so ns.View and ForRaid run only when a non-party record lies in it.
+-- The tab rule (137-q2): always on tonight's raid (ns.Tonight); on any other raid only once it owns a drop or holds an
+-- officers' shared night. A cheap scan of the raid's window (PullRules.WINDOW either side) comes first, so ns.View and
+-- ForRaid run only when a non-party record lies in it.
 function ns.ShowLoot(ev)
   if type(ev) ~= "table" then return nil end
+  local t = M.Compat.call("GetServerTime")
+  if type(t) == "number" and type(ns.Tonight) == "function" and ns.Tonight(ev, t, date) then return true end
   local list, pulls = sources()
   local start = tonumber(ev.start)
   local inWindow = false
@@ -135,10 +142,7 @@ function ns.ShowLoot(ev)
     end
     if owns(R.ForRaid(list, ev, events, pulls)) then return true end
   end
-  if type(ns.WantLootTab) == "function" then
-    local good, want = M.Safe(ns.WantLootTab, ev)
-    if good and want == true then return true end
-  end
+  if type(ns.LootShared) == "function" and type(ns.LootShared(ev)) == "table" then return true end
   return nil
 end
 
@@ -288,14 +292,27 @@ local function moveMenu(V, owner, id)
   end)
 end
 
--- The row menu: id is the record the menu opened on, whatever the row frame draws later.
+-- The row menu: id is the record the menu opened on, whatever the row frame draws later. A held-only row of a
+-- shared night has no id until its first action imports it; a held row that beat an own record (adopt) is first
+-- written into that record.
 local function rowMenu(V, row)
-  local id = row.recId
-  local rec = recOf(id)
+  local id, held, adopt = row.recId, row.heldRow, rawget(row, "adopt")
+  local rec = adopt or (id and recOf(id)) or held
   if not rec then return end
   K.Menu(row, function(_, root)
     local function entry(text, fn)
-      root:CreateButton(text, function() M.Safe(function() if allowed() then fn() end end) end)
+      root:CreateButton(text, function() M.Safe(function()
+        if not allowed() then return end
+        if not id or adopt then
+          local got, why = ns.LootShareImport(adopt or held)
+          if not got then
+            say("That correction was not saved (" .. tostring(why) .. ").")
+            return
+          end
+          id, adopt = got, nil
+        end
+        fn()
+      end) end)
     end
     entry("Winner", function() winnerMenu(V, row, id) end)
     entry("How", function() howMenu(row, id) end)
@@ -308,6 +325,33 @@ local function rowMenu(V, row)
       entry("Strike out", function() change(id, { gone = true }) end)
     end
   end)
+end
+
+-- The shared night's merged rows grouped as ForRaid groups: by enc (boss from the row), trash last, rows by at.
+local function sharedGroups(merged)
+  local out, byEnc = { trash = { rows = {} } }, {}
+  for _, r in ipairs(merged) do
+    local g = out.trash
+    if r.enc ~= nil then
+      g = byEnc[r.enc]
+      if not g then
+        g = { boss = r.boss, enc = r.enc, rows = {} }
+        byEnc[r.enc] = g
+        out[#out + 1] = g
+      end
+    end
+    g.rows[#g.rows + 1] = r
+  end
+  local function byAt(a, b) return (a.at or 0) < (b.at or 0) end
+  for _, g in ipairs(out) do table.sort(g.rows, byAt) end
+  table.sort(out.trash.rows, byAt)
+  table.sort(out, function(a, b) return byAt(a.rows[1], b.rows[1]) end)
+  return out
+end
+
+local function officer()
+  local me = ns.MyKey()
+  return me ~= nil and ns.IsOfficer(me) == true
 end
 
 -- An added drop's time: now when the raid holds now, else the end of its last owned kill, else its start.
@@ -405,7 +449,7 @@ local function build(card)
   V.scroll, V.child = ns.ScrollArea(V.pane)
   at(V.child, 0, 0)
   V.empty = ns.Label(V.child, T.highlightSmall)
-  V.empty:SetWordWrap(false)
+  V.empty:SetWordWrap(true)
   color(V.empty, ns.GREY)
   V.note = ns.Label(body, T.small)
   V.note:SetWordWrap(false)
@@ -420,6 +464,16 @@ local function build(card)
   V.add = K.Button(body, "Add a drop", ADD_W, function()
     M.Safe(function() if allowed() then openLine(V, { field = "add", step = "item" }) end end)
   end)
+  V.share = K.Button(body, "Share with officers", SHARE_W, function()
+    M.Safe(function()
+      local _, line = ns.LootShareNight(V.ev)
+      say(tostring(line))
+      M.RefreshPage()
+    end)
+  end)
+  V.shared = ns.Label(body, T.small)
+  V.shared:SetWordWrap(false)
+  color(V.shared, ns.GREY)
   -- the one input line (Reason, Others considered, Type a name, Add a drop), in place of the note while open
   -- the input line: one box for typed text, and one for Add a drop's item step, the only one ns.Items.Box fills
   -- with a shift-clicked link; one of the two shows at a time
@@ -468,7 +522,7 @@ local function row(V, i)
   r:SetScript("OnMouseUp", function(self, button)
     if button == "RightButton" then
       local may = ns.MayEdit()
-      if self.recId and may == true then M.Safe(rowMenu, V, self) end
+      if (self.recId or self.heldRow) and may == true then M.Safe(rowMenu, V, self) end
     elseif self.recId then
       V.pick = self.recId
       M.RefreshPage()
@@ -482,7 +536,7 @@ end
 
 local function head(V, i, y, w, text)
   local r = row(V, i)
-  r.recId = nil
+  r.recId, r.heldRow, r.adopt = nil, nil, nil
   r.chosen:Hide()
   at(r, 0, -y)
   r:SetSize(w, ROW_H)
@@ -502,6 +556,8 @@ end
 local function drop(V, i, y, w, rec, marks, size)
   local r = row(V, i)
   r.recId = rec.id
+  r.heldRow = rec.id == nil and rec or nil
+  r.adopt = rec.adopt == true and rec or nil
   at(r, 0, -y)
   r:SetSize(w, ROW_H)
   local id = rec.item
@@ -584,6 +640,8 @@ function ns.DrawLoot(card, ev, layout, top, view)
     V.box:Hide()
     V.hint:Hide()
     V.add:Hide()
+    V.share:Hide()
+    V.shared:Hide()
     if V.save then
       V.input:Hide()
       V.itemInput:Hide()
@@ -614,6 +672,19 @@ function ns.DrawLoot(card, ev, layout, top, view)
   local events = type(view) == "table" and type(view.events) == "table" and view.events or {}
   V.ev, V.events = ev, events
   local groups = R.ForRaid(list, ev, events, pulls)
+  local sharedLine
+  if officer() and type(ns.LootShared) == "function" then
+    local merged, night = ns.LootShareMerged(ev)
+    if merged then
+      groups = sharedGroups(merged)
+      local m = ns.Member(night.by)
+      local name = type(m) == "table" and type(m.name) == "string" and m.name or night.by
+      local t = tonumber(M.Compat.call("GetServerTime")) or night.sharedAt
+      sharedLine = "Shared by " .. esc(name) .. ", " .. ns.Rules.Duration(t - night.sharedAt) .. " ago."
+    elseif select(2, ns.LootShared(ev)) == "partial" then
+      sharedLine = ARRIVING
+    end
+  end
   local marks = R.Marks(list, key)
   local size = {}
   for _, p in ipairs(pulls) do
@@ -642,9 +713,9 @@ function ns.DrawLoot(card, ev, layout, top, view)
   if i == 0 then
     at(V.empty, 4, -6)
     V.empty:SetWidth(LW - 8)
-    V.empty:SetText(EMPTY)
+    V.empty:SetText(EMPTY .. (ns.MayEdit() == true and EMPTY_ADD or ""))
     V.empty:Show()
-    y = 24
+    y = math.max(24, math.ceil(tonumber(V.empty:GetStringHeight()) or 12) + 12) -- the line wraps on a narrow tab
   end
   if pick == nil then V.pick = nil end
   V.child:SetWidth(LW)
@@ -655,6 +726,13 @@ function ns.DrawLoot(card, ev, layout, top, view)
   local boxH = slot(V.box, "DrawWants", LW, ev, pick)
   at(V.box, 12, -(footY - 6 - boxH))
   local listTop = top + (barH > 0 and barH + 4 or 0)
+  V.shared:SetShown(sharedLine ~= nil)
+  if sharedLine then
+    at(V.shared, 12, -listTop)
+    V.shared:SetWidth(IW)
+    V.shared:SetText(sharedLine)
+    listTop = listTop + 16
+  end
   local listBottom = footY - 6 - (boxH > 0 and boxH + 4 or 0)
   local listH = math.max(1, listBottom - listTop)
   at(V.pane, 12, -listTop)
@@ -670,11 +748,14 @@ function ns.DrawLoot(card, ev, layout, top, view)
   V.note:SetWidth(may == true and NOTE_W or IW)
   V.note:SetText(NOTE)
   V.note:SetShown(not editing)
+  local sharer = officer() and not editing
   at(V.hint, 12 + NOTE_W, -footY)
-  V.hint:SetWidth(IW - NOTE_W - ADD_W - 8)
+  V.hint:SetWidth(IW - NOTE_W - ADD_W - 8 - (sharer and SHARE_W + 6 or 0))
   V.hint:SetShown(may == true and not editing)
   at(V.add, 12 + IW - ADD_W, -(footY - 4))
   V.add:SetShown(may == true and not editing)
+  at(V.share, 12 + IW - ADD_W - 6 - SHARE_W, -(footY - 4))
+  V.share:SetShown(sharer)
   if V.save then
     at(V.input, 18, -(footY - 4))
     at(V.itemInput, 18, -(footY - 4))

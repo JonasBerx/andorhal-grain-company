@@ -5,29 +5,44 @@ if not ns.M then return end
 -- seat = { name, class, role, off, out }. place = { g = n, s = n }, g 0 = reserve position s. Every edit runs on a
 -- copy, then R.Check; a refusal leaves the draft unchanged and answers nil, reason. Names are answered raw (the
 -- caller escapes), except the texts R.Matches answers, which are escaped.
+-- Who may be added (d124): a guild member at level R.MIN_LEVEL or above, read through ctx = { keyFn, rows, ready,
+-- level }: rows are the guild rows by key, ready is false until the guild list is whole, and a member's level is the
+-- row's own `level`, else ctx.level(key). Seats that are there already are never checked against it (R.Mark only
+-- names them).
 
 local R = {}
 ns.RosterRules = R
 
 R.MAX_DRAFTS, R.MAX_RESERVE, R.TITLE_MAX = 12, 20, 40
+R.MIN_LEVEL = 60 -- a roster takes guild members at this level or above; read when a rule runs
 
 local NAME_RULE = "A character name is letters only, 2 to 25 of them, with at most one space."
 local TOO_LONG = "That name is too long to share."
 local TITLE_LONG = "A roster name is 40 characters at most."
+local PIPE = "A roster name cannot hold the | sign."
+local NO_TITLE = "Give the roster a name."
 local SIZE = "A roster is 10, 20 or 40 players."
 local GONE = "That draft is gone."
+local FULL = "12 drafts at most."
 local LINKED = "Another draft is linked to that raid."
 local TAKEN = "That seat is taken."
 local RESERVE = "The reserve list holds 20 at most."
 local NO_SEAT = "That seat is not on this roster."
 local NOBODY = "Nobody sits there."
 local TOO_BIG = "This roster is too big to share."
+local UNREADABLE = "This draft cannot be read."
+local LOADING = "The guild list is still loading."
+local NO_LEVELS = "Levels are not known yet."
 local WIDEST_GEN = 4102444800 -- the widest gen cell Codec reads
 
 -- The class words Codec writes (the class menu of a seat outside the guild) and the role letters with their words.
 local WORDS = { "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "Shaman", "Mage", "Warlock", "Druid",
   "Death Knight", "Monk", "Demon Hunter", "Evoker" }
 local ROLE_WORD = { T = "tank", H = "healer", D = "dps" }
+-- The short class words of the editor's per-class counts.
+local SHORT = { Warrior = "War", Paladin = "Pal", Hunter = "Hun", Rogue = "Rog", Priest = "Pri", Shaman = "Sha", Mage = "Mag",
+  Warlock = "Lock", Druid = "Dru", ["Death Knight"] = "DK", Monk = "Monk", ["Demon Hunter"] = "DH", Evoker = "Evo" }
+R.SHORT = SHORT
 R.CLASS_WORDS, R.ROLE_WORD = WORDS, ROLE_WORD
 local SIGNUP_ROLE = { Tank = "T", Healer = "H", ["Melee DPS"] = "D", ["Ranged DPS"] = "D" }
 local CLASS_ROLE = { Warrior = "T", Priest = "H", Paladin = "H", Druid = "H", Shaman = "H" }
@@ -113,16 +128,18 @@ function R.Name(text)
   return s
 end
 
--- A roster name: controls stripped, spaces trimmed, at most R.TITLE_MAX characters (UTF-8 lead bytes, as Codec).
+-- A roster name: no |, controls stripped, spaces trimmed, at most R.TITLE_MAX characters (UTF-8 lead bytes, as Codec).
 local function title(text)
-  local s = string.gsub(tostring(text or ""), "[%z\1-\31\127]", "")
+  local s = tostring(text or "")
+  if string.find(s, "|", 1, true) then return nil, PIPE end
+  s = string.gsub(s, "[%z\1-\31\127]", "")
   s = string.match(s, "^%s*(.-)%s*$")
   local count = 0
   for i = 1, #s do
     local b = string.byte(s, i)
     if b < 128 or b > 191 then count = count + 1 end
   end
-  if count == 0 then return nil, "Give the roster a name." end
+  if count == 0 then return nil, NO_TITLE end
   if count > R.TITLE_MAX then return nil, TITLE_LONG end
   return s
 end
@@ -162,9 +179,21 @@ end
 
 -- ---------- check ----------
 
+-- A draft time cell: nil, or a whole number in [0, WIDEST_GEN] (security f2).
+local function timeCell(x)
+  return x == nil or (type(x) == "number" and x >= 0 and x <= WIDEST_GEN and math.floor(x) == x)
+end
+
 function R.Check(d, keyFn)
   keyFn = keyFn or lower
   if type(d) ~= "table" or not validSize(d.size) then return nil, SIZE end
+  -- A hand-edited saved draft (security f2, review f2): the id and event are digit strings, the times numbers.
+  if not raidId(d.id) or not (d.event == nil or raidId(d.event)) or not timeCell(d.finish) or not timeCell(d.made) then
+    return nil, UNREADABLE
+  end
+  if type(d.name) ~= "string" then return nil, NO_TITLE end
+  local named, whyT = title(d.name)
+  if not named then return nil, whyT end
   local items, seen = {}, {}
   local function add(x, g, s)
     if type(x) ~= "table" or type(x.name) ~= "string" or x.name == "" then return NOBODY end
@@ -221,7 +250,7 @@ function R.New(drafts, opts, t, heldKeys)
   drafts, opts, heldKeys = drafts or {}, opts or {}, heldKeys or {}
   local count = 0
   for _, x in pairs(drafts) do if type(x) == "table" then count = count + 1 end end
-  if count >= R.MAX_DRAFTS then return nil, "12 drafts at most." end
+  if count >= R.MAX_DRAFTS then return nil, FULL end
   local name, whyT = title(opts.name)
   if not name then return nil, whyT end
   if not validSize(opts.size) then return nil, SIZE end
@@ -246,6 +275,49 @@ function R.New(drafts, opts, t, heldKeys)
   local d = { id = id, name = name, size = opts.size, event = event, finish = event and opts.finish or nil, made = t,
     groups = emptyGroups(opts.size), reserve = {} }
   local good, why = R.Check(d)
+  if not good then return nil, why end
+  return d
+end
+
+-- A held lineup (Rules.View lineupOf) copied into a draft for editing (plan D5, D6). head is its Rules.RosterHead.
+-- Person names are copied raw; the title loses every | (| is not a pattern sign) and an empty result becomes Roster.
+-- drafts[id] itself (Take theirs) is not counted toward the cap or the link check. Reads only; answers the new
+-- draft (the caller stores it), or nil and the sentence.
+function R.FromLineup(l, head, t, drafts, keyFn, rows)
+  drafts, keyFn, rows = drafts or {}, keyFn or lower, rows or {}
+  if type(l) ~= "table" or type(head) ~= "table" or head.mixed or head.newer then
+    return nil, "This roster is still arriving."
+  end
+  local id = type(l.key) == "string" and string.sub(l.key, 2) or nil
+  if string.sub(tostring(l.key), 1, 1) ~= "g" or not raidId(id) then return nil, GONE end
+  local count = 0
+  for k, x in pairs(drafts) do if type(x) == "table" and k ~= id then count = count + 1 end end
+  if count >= R.MAX_DRAFTS then return nil, FULL end
+  if l.event ~= nil and linkedElsewhere(drafts, l.event, drafts[id]) then return nil, LINKED end
+  if not validSize(l.size) then return nil, SIZE end
+  local name, whyT = title((string.gsub(tostring(l.name or ""), "|", "")))
+  if not name then
+    if whyT ~= NO_TITLE then return nil, whyT end
+    name = "Roster"
+  end
+  local function seatOf(x)
+    local k = keyFn(x.name)
+    return { name = x.name, class = x.class, role = x.role, off = x.off, out = not (k and rows[k]) or nil }
+  end
+  local groups = emptyGroups(l.size)
+  for g = 1, #groups do
+    local grp = type(l.groups) == "table" and l.groups[g]
+    if type(grp) == "table" then
+      for s = 1, 5 do if seatOk(grp[s]) then groups[g][s] = seatOf(grp[s]) end end
+    end
+  end
+  local reserve = {}
+  for _, x in ipairs(type(l.reserve) == "table" and l.reserve or {}) do
+    if seatOk(x) then reserve[#reserve + 1] = seatOf(x) end
+  end
+  local d = { id = id, name = name, size = l.size, event = l.event, finish = head.finish, made = l.made or t,
+    groups = groups, reserve = reserve, base = l.at, baseBy = l.by }
+  local good, why = R.Check(d, keyFn)
   if not good then return nil, why end
   return d
 end
@@ -341,17 +413,74 @@ function R.FirstRole(name, key, ctx)
   return role
 end
 
-function R.Add(d, person, place, ctx)
+-- ---------- who may be added (d124) ----------
+
+-- The guild row of key when that member may be added; else nil and why: "loading" (the guild list is not whole),
+-- "guild" (not on it), "unknown" (no level is known; then the row) or "level" (then the row and the level).
+function R.Eligible(key, ctx)
+  ctx = ctx or {}
+  if ctx.ready == false then return nil, "loading" end
+  local row = key ~= nil and type(ctx.rows) == "table" and ctx.rows[key] or nil
+  if type(row) ~= "table" or type(row.name) ~= "string" then return nil, "guild" end
+  local level = row.level
+  if type(level) ~= "number" and type(ctx.level) == "function" then
+    local asked = ctx.level(key) -- a local first: the read may answer no value
+    level = asked
+  end
+  if type(level) ~= "number" then return nil, "unknown", row end
+  if level < R.MIN_LEVEL then return nil, "level", row, level end
+  return row
+end
+
+-- R.Eligible's refusal as a sentence about name.
+local function refusal(name, why, level)
+  if why == "loading" then return LOADING end
+  if why == "level" then
+    return name .. " is level " .. level .. "; a roster takes level " .. R.MIN_LEVEL .. " guild members."
+  end
+  if why == "unknown" then return name .. "'s level is not known yet." end
+  return name .. " is not in the guild."
+end
+
+-- Why a seat's person may not be added today, for the mark on a seat that is kept: "not in the guild" or
+-- "level 34". nil for a member who may, for a level that is not known and while the guild list is not whole.
+function R.Mark(seat, ctx)
+  if not seatOk(seat) then return nil end
+  ctx = ctx or {}
+  local keyFn = ctx.keyFn or lower
+  local row, why, _, level = R.Eligible(seat.key or keyFn(seat.name), ctx)
+  if row then return nil end
+  if why == "guild" then return "not in the guild" end
+  if why == "level" then return "level " .. level end
+  return nil
+end
+
+-- The place key sits at in d ({ g, s }, g 0 = the reserve), or nil.
+function R.Find(d, key, keyFn)
+  keyFn = keyFn or lower
+  if type(d) ~= "table" or key == nil then return nil end
+  for g, grp in ipairs(type(d.groups) == "table" and d.groups or {}) do
+    if type(grp) == "table" then
+      for s = 1, 5 do if seatOk(grp[s]) and keyFn(grp[s].name) == key then return { g = g, s = s } end end
+    end
+  end
+  for i, x in ipairs(type(d.reserve) == "table" and d.reserve or {}) do
+    if seatOk(x) and keyFn(x.name) == key then return { g = 0, s = i } end
+  end
+  return nil
+end
+
+-- person = { name, key }: the guild member of that key (else of that name) is seated under the guild row's own name
+-- and class. Anyone R.Eligible refuses is refused here, with the sentence. replace: a taken group seat is not
+-- refused; the newcomer takes it and the one who sat there leaves the roster.
+function R.Add(d, person, place, ctx, replace)
   ctx = ctx or {}
   local keyFn = ctx.keyFn or lower
   if type(person) ~= "table" or type(person.name) ~= "string" then return nil, NAME_RULE end
-  local name = person.name
-  if person.out then
-    local why
-    name, why = R.Name(name)
-    if not name then return nil, why end
-  end
-  local key = keyFn(name)
+  local key = person.key or keyFn(person.name)
+  local row, why, known, level = R.Eligible(key, ctx)
+  if not row then return nil, refusal(known and known.name or person.name, why, level) end
+  local name = row.name
   return apply(d, function(c)
     local seated = false
     eachSeat(c, function(x)
@@ -370,11 +499,10 @@ function R.Add(d, person, place, ctx)
     elseif p == nil then
       local x, why = at(c, place)
       if x == nil then return nil, why end
-      if x then return nil, TAKEN end
+      if x and not replace then return nil, TAKEN end
       p = { g = place.g, s = place.s }
     end
-    put(c, p, { name = name, class = R.Word(person.class), role = R.FirstRole(name, key, ctx),
-      out = person.out and true or nil })
+    put(c, p, { name = name, class = R.Word(row.class), role = R.FirstRole(name, key, ctx) })
     return p
   end, keyFn)
 end
@@ -435,50 +563,256 @@ function R.Set(d, place, field, value)
   end)
 end
 
+-- A click on a seat's role letter (d126): the main role steps T, H, D and round again (not set starts at T); the
+-- off-spec steps none, T, H, D, none. true, or nil and the sentence.
+local NEXT_ROLE = { T = "H", H = "D", D = "T" }
+function R.Cycle(d, place, field)
+  if type(d) ~= "table" then return nil, GONE end
+  local x, why = at(d, place)
+  if x == nil then return nil, why end
+  if not x then return nil, NOBODY end
+  if field == "role" then return R.Set(d, place, "role", NEXT_ROLE[x.role] or "T") end
+  if field == "off" then
+    local to = "T"
+    if x.off == "D" then to = nil elseif x.off ~= nil then to = NEXT_ROLE[x.off] end
+    return R.Set(d, place, "off", to)
+  end
+  return nil, "That cannot be set."
+end
+
+-- ---------- a drop (d125) ----------
+
+-- What a drag that ends on a target does. from = { place = { g, s } } (a seated person; g 0 = a reserve place) or
+-- { person = { name, key } } (a row of the pick list). to = { place = { g, s } }, "reserve" (the reserve as a whole)
+-- or "out" (the pick list: out of the roster). It only picks which rule runs, and changes nothing by itself:
+-- a seat onto a seat swaps the two (onto an empty seat that is a move), a group seat onto the reserve goes to its
+-- end, a person from the list is added where it lands (on a taken seat the newcomer takes it and the one who sat
+-- there leaves the roster, d126; anywhere on the reserve appends). true, or nil and the rule's sentence.
+function R.Drop(d, from, to, ctx)
+  if type(d) ~= "table" then return nil, GONE end
+  if type(from) ~= "table" then return nil, NO_SEAT end
+  local place = type(to) == "table" and to.place or nil
+  if from.person ~= nil then
+    if to == "out" then return true end
+    local target = (to == "reserve") and to or place -- R.Add appends for the reserve and for any reserve place
+    if target == nil then return nil, NO_SEAT end
+    local p, why = R.Add(d, from.person, target, ctx, true)
+    if not p then return nil, why end
+    return true
+  end
+  local src = from.place
+  local x, whyX = at(d, src)
+  if x == nil then return nil, whyX end
+  if not x then return nil, NOBODY end
+  if to == "out" then return R.Remove(d, src) end
+  if to == "reserve" then
+    if src.g == 0 then return true end
+    return R.ToReserve(d, src)
+  end
+  if type(place) ~= "table" then return nil, NO_SEAT end
+  if place.g == src.g and place.s == src.s then return true end
+  return R.Swap(d, src, place)
+end
+
+-- ---------- speed (stage E) ----------
+
+-- Adds many people in one click. people = { { name, key, reserve = true | nil }, ... }, in order; someone already on
+-- the roster, or named twice, is skipped. Each goes through R.Add (the first free seat, else the reserve; reserve =
+-- true: the reserve), so the level-60 rule holds for every one. Answers the counts { added, already, refused, full },
+-- or nil and the sentence with no draft or while the guild list is not whole.
+function R.AddMany(d, people, ctx)
+  if type(d) ~= "table" then return nil, GONE end
+  ctx = ctx or {}
+  if ctx.ready == false then return nil, LOADING end
+  local keyFn = ctx.keyFn or lower
+  local res = { added = 0, already = 0, refused = 0, full = 0 }
+  local seen = {}
+  for _, p in ipairs(type(people) == "table" and people or {}) do
+    local key = type(p) == "table" and type(p.name) == "string" and p.name ~= "" and (p.key or keyFn(p.name)) or nil
+    if key and not seen[key] then
+      seen[key] = true
+      if R.Find(d, key, keyFn) then
+        res.already = res.already + 1
+      else
+        local place, why = R.Add(d, { name = p.name, key = key }, p.reserve and "reserve" or nil, ctx)
+        if place then
+          res.added = res.added + 1
+        elseif why == RESERVE then
+          res.full = res.full + 1
+        else
+          res.refused = res.refused + 1
+        end
+      end
+    end
+  end
+  return res
+end
+
+-- R.AddMany's counts as one line: "Added 12. 3 were on it already. 2 are not level 60 guild members. No room for 4."
+function R.AddedLine(res)
+  local parts = { "Added " .. res.added .. "." }
+  if res.already == 1 then parts[#parts + 1] = "1 was on it already." end
+  if res.already > 1 then parts[#parts + 1] = res.already .. " were on it already." end
+  if res.refused == 1 then parts[#parts + 1] = "1 is not a level " .. R.MIN_LEVEL .. " guild member." end
+  if res.refused > 1 then parts[#parts + 1] = res.refused .. " are not level " .. R.MIN_LEVEL .. " guild members." end
+  if res.full > 0 then parts[#parts + 1] = "No room for " .. res.full .. "." end
+  return table.concat(parts, " ")
+end
+
+-- A raid's sign-ups as R.AddMany's people, in sign-up order: bench and tentative go to the reserve, an absence and
+-- a line with no character are left out.
+function R.SignupPeople(signups, keyFn)
+  keyFn = keyFn or lower
+  local out = {}
+  for _, s in ipairs(type(signups) == "table" and signups or {}) do
+    if type(s) == "table" and type(s.character) == "string" and s.character ~= "" and s.kind ~= "absence" then
+      out[#out + 1] = { name = s.character, key = s.key or keyFn(s.character),
+        reserve = (s.kind == "bench" or s.kind == "tentative") or nil }
+    end
+  end
+  return out
+end
+
+-- The first n characters of s (UTF-8 lead bytes, as the title rule counts).
+local function cut(s, n)
+  local count = 0
+  for i = 1, #s do
+    local b = string.byte(s, i)
+    if b < 128 or b > 191 then
+      count = count + 1
+      if count > n then return string.sub(s, 1, i - 1) end
+    end
+  end
+  return s
+end
+
+-- A new draft copied from a held lineup (Copy on a held roster's card): its people, roles and reserve under a new
+-- id, the name with " (copy)", no raid link, never published. Answers the draft (the caller stores it), or nil and
+-- the sentence.
+function R.Copy(l, t, drafts, heldKeys, keyFn, rows)
+  keyFn, rows = keyFn or lower, rows or {}
+  if type(l) ~= "table" then return nil, "This roster is still arriving." end
+  local base = title((string.gsub(tostring(l.name or ""), "|", ""))) or "Roster"
+  local d, why = R.New(drafts, { name = cut(base, R.TITLE_MAX - 7) .. " (copy)", size = l.size }, t, heldKeys)
+  if not d then return nil, why end
+  local function seatOf(x)
+    local k = keyFn(x.name)
+    return { name = x.name, class = x.class, role = x.role, off = x.off, out = not (k and rows[k]) or nil }
+  end
+  for g = 1, #d.groups do
+    local grp = type(l.groups) == "table" and l.groups[g]
+    if type(grp) == "table" then
+      for s = 1, 5 do if seatOk(grp[s]) then d.groups[g][s] = seatOf(grp[s]) end end
+    end
+  end
+  for _, x in ipairs(type(l.reserve) == "table" and l.reserve or {}) do
+    if seatOk(x) and #d.reserve < R.MAX_RESERVE then d.reserve[#d.reserve + 1] = seatOf(x) end
+  end
+  local good, whyC = R.Check(d, keyFn)
+  if not good then return nil, whyC end
+  return d
+end
+
+-- What "Post to raid chat" says, one part a click: { { head = "Group 1: ", names = { ... } }, ..., { head =
+-- "Reserve: ", names } } for every group and the reserve that hold someone. A name loses every | (a chat line
+-- cannot carry one).
+function R.PostParts(l)
+  local out = {}
+  if type(l) ~= "table" then return out end
+  local function names(list, n)
+    local res = {}
+    for i = 1, n do
+      local x = list[i]
+      if seatOk(x) then
+        local name = string.gsub(x.name, "|", "")
+        if name ~= "" then res[#res + 1] = name end
+      end
+    end
+    return res
+  end
+  for g, grp in ipairs(type(l.groups) == "table" and l.groups or {}) do
+    if type(grp) == "table" then
+      local ns_ = names(grp, 5)
+      if #ns_ > 0 then out[#out + 1] = { head = "Group " .. g .. ": ", names = ns_ } end
+    end
+  end
+  local reserve = type(l.reserve) == "table" and l.reserve or {}
+  local rs = names(reserve, #reserve)
+  if #rs > 0 then out[#out + 1] = { head = "Reserve: ", names = rs } end
+  return out
+end
+
 -- ---------- the Add box ----------
 
+-- The picker's list: every member R.Eligible passes who is not seated on d, whose name holds the typed text (empty
+-- text: everyone) and whose class is ctx.class (a class word; nil: every class), as
+-- { text, value = { name, key }, name, class = word | nil, role = first role | nil }: the linked raid's sign-ups
+-- first, in sign-up order, then the rest by name. With no entry, a sentence when there is one to give: the typed
+-- text is the whole name of someone seated or refused, or a level is not known. Third: info = { classes = the class
+-- words on offer among everyone not seated (whatever the text and the class filter), low = guild members below the
+-- level, unknown = guild members whose level is not known }.
 function R.Matches(text, d, ctx)
   ctx = ctx or {}
   local keyFn = ctx.keyFn or lower
   local esc = ns.Escape
   local entries = {}
-  local typed = string.match(tostring(text or ""), "^%s*(.-)%s*$")
-  if typed == "" then return entries end
+  local info = { classes = {}, low = 0, unknown = 0 }
+  if ctx.ready == false then return entries, LOADING, info end
+  local rows = type(ctx.rows) == "table" and ctx.rows or {}
+  local typed = string.match(type(text) == "string" and text or "", "^%s*(.-)%s*$") -- text that is no string: empty
   local low = string.lower(typed)
-  local seated, offered = {}, {}
+  local seated = {}
   if type(d) == "table" then eachSeat(d, function(x) seated[keyFn(x.name) or x.name] = true end) end
+  local free, unknown, offered = {}, 0, {}
+  for key, row in pairs(rows) do
+    if type(row) == "table" and type(row.name) == "string" then
+      local good, why = R.Eligible(key, ctx)
+      if why == "level" then info.low = info.low + 1 elseif why == "unknown" then info.unknown = info.unknown + 1 end
+      local word = R.Word(row.class)
+      if good and not seated[key] and word then offered[word] = true end
+      if not seated[key] and (low == "" or string.find(string.lower(row.name), low, 1, true))
+        and (ctx.class == nil or word == ctx.class) then
+        if good then free[key] = row elseif why == "unknown" then unknown = unknown + 1 end
+      end
+    end
+  end
+  for _, w in ipairs(WORDS) do if offered[w] then info.classes[#info.classes + 1] = w end end
+  local function add(key, row, s)
+    local parts = {}
+    local word = R.Word(row.class)
+    if word then parts[#parts + 1] = word end
+    if s then
+      parts[#parts + 1] = "sign-up: " .. esc(tostring(s.role ~= "" and s.role or "no role")) .. ", " .. esc(tostring(s.kind))
+    end
+    entries[#entries + 1] = { text = esc(row.name) .. (#parts > 0 and (" (" .. table.concat(parts, "; ") .. ")") or ""),
+      value = { name = row.name, key = key }, name = row.name, class = word, role = R.FirstRole(row.name, key, ctx) }
+  end
   for _, s in ipairs(ctx.signups or {}) do
-    local name = s.character
-    local key = type(name) == "string" and name ~= "" and (s.key or keyFn(name)) or nil
-    if key and not seated[key] and not offered[key] and string.find(string.lower(name), low, 1, true) then
-      offered[key] = true
-      entries[#entries + 1] = { text = esc(name) .. " (sign-up: " .. tostring(s.role ~= "" and s.role or "no role")
-        .. ", " .. tostring(s.kind) .. ")", value = { name = name, class = s.class } }
+    local key = type(s) == "table" and (s.key or keyFn(s.character)) or nil
+    if key and free[key] then
+      add(key, free[key], s)
+      free[key] = nil
     end
   end
-  local guild = {}
-  for key, row in pairs(ctx.rows or {}) do
-    if type(row) == "table" and type(row.name) == "string" and not seated[key] and not offered[key]
-      and string.find(string.lower(row.name), low, 1, true) then
-      guild[#guild + 1] = row
-    end
+  local rest = {}
+  for key, row in pairs(free) do rest[#rest + 1] = { key = key, row = row } end
+  table.sort(rest, function(a, b)
+    if a.row.name ~= b.row.name then return a.row.name < b.row.name end
+    return tostring(a.key) < tostring(b.key)
+  end)
+  for _, x in ipairs(rest) do add(x.key, x.row) end
+  if #entries > 0 then return entries, nil, info end
+  local key = keyFn(typed)
+  local row = key and rows[key]
+  if key and seated[key] then
+    return entries, (type(row) == "table" and row.name or typed) .. " is already on this roster.", info
   end
-  table.sort(guild, function(a, b) return a.name < b.name end)
-  for i = 1, math.min(#guild, 10) do
-    local row = guild[i]
-    entries[#entries + 1] = { text = esc(row.name) .. " (guild)", value = { name = row.name, class = row.class } }
+  if type(row) == "table" and type(row.name) == "string" then
+    local _, why, _, level = R.Eligible(key, ctx)
+    return entries, refusal(row.name, why, level), info
   end
-  local name, why = R.Name(typed)
-  if name then
-    local key = keyFn(name)
-    if key and seated[key] then
-      why = name .. " is already on this roster."
-    elseif not (key and ((ctx.rows or {})[key] or offered[key])) then
-      entries[#entries + 1] = { text = esc(name) .. " (not in the guild)", value = { name = name, out = true } }
-    end
-  end
-  if #entries > 0 then why = nil end
-  return entries, why
+  if unknown > 0 then return entries, NO_LEVELS, info end
+  return entries, nil, info
 end
 
 -- ---------- lines ----------
@@ -496,6 +830,51 @@ function R.CountLine(groups)
   end
   return n.T .. (n.T == 1 and " tank, " or " tanks, ") .. n.H .. (n.H == 1 and " healer, " or " healers, ")
     .. n.D .. " dps, " .. n.none .. " not set"
+end
+
+-- The editor's count line (d126): "31/40 seated, 4 tanks, 9 healers, 18 dps", then ", 2 not set" when some have no
+-- main role. Group seats only.
+function R.SeatedLine(d)
+  local n = { T = 0, H = 0, D = 0, none = 0 }
+  local seated = 0
+  for _, grp in ipairs(type(d) == "table" and type(d.groups) == "table" and d.groups or {}) do
+    for s = 1, 5 do
+      local x = type(grp) == "table" and grp[s]
+      if seatOk(x) then
+        seated = seated + 1
+        local r = ROLE_WORD[x.role] and x.role or "none"
+        n[r] = n[r] + 1
+      end
+    end
+  end
+  local line = seated .. "/" .. tostring(type(d) == "table" and tonumber(d.size) or "?") .. " seated, " -- a size that is no number: ?
+    .. n.T .. (n.T == 1 and " tank, " or " tanks, ") .. n.H .. (n.H == 1 and " healer, " or " healers, ") .. n.D .. " dps"
+  if n.none > 0 then line = line .. ", " .. n.none .. " not set" end
+  return line
+end
+
+-- The seated per class, for the editor's class counts: { { word, short, n }, ... } in the class list's order, only
+-- classes with someone seated. A seat's class is its guild row's (ctx.rows) when there is one, else the seat's own.
+function R.ClassCounts(d, ctx)
+  ctx = ctx or {}
+  local keyFn = ctx.keyFn or lower
+  local rows = type(ctx.rows) == "table" and ctx.rows or {}
+  local n = {}
+  for _, grp in ipairs(type(d) == "table" and type(d.groups) == "table" and d.groups or {}) do
+    for s = 1, 5 do
+      local x = type(grp) == "table" and grp[s]
+      if seatOk(x) then
+        local row = rows[x.key or keyFn(x.name) or false]
+        local word = R.Word(type(row) == "table" and row.class or nil) or R.Word(x.class)
+        if word then n[word] = (n[word] or 0) + 1 end
+      end
+    end
+  end
+  local out = {}
+  for _, w in ipairs(WORDS) do
+    if n[w] then out[#out + 1] = { word = w, short = SHORT[w] or w, n = n[w] } end
+  end
+  return out
 end
 
 function R.YouLine(lineup, meKey)

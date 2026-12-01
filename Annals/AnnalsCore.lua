@@ -1,6 +1,6 @@
 -- Annals AnnalsCore: the driver. Events -> roster reads -> AnnalsStore, throttled to one read a minute with one
--- trailing read (as GuildSync's Roster.lua:21-44, 120-137), the login schedule and the 10 s retry (plan D9), own
--- dings and the once-per-session do-not-invite line for officers. The demo is GuildSync's (M.Demo, window plan D7);
+-- trailing read (as GuildSync's Roster.lua:21-44, 120-137), the login schedule and the 10 s retry (plan D9) and own
+-- dings. The demo is GuildSync's (M.Demo, window plan D7);
 -- /annals lives in AnnalsModule. Runs only when GuildSync registered the module (D2): without M it sets ns.AnnalsCore
 -- and stops before registering any event.
 -- Reads only ns.Annals* and the Lua whitelist; every client call goes through ns.AnnalsHost.
@@ -12,21 +12,12 @@ ns.AnnalsCore = Core
 
 local M = ns.AnnalsModule and ns.AnnalsModule.M
 
-local T_DNI = "Do not invite: %s is in the guild. %s"
-
--- `|` doubled, as View escapes every row text (security s1), so the chat frame draws it as a plain character
--- (review f11).
-local function esc(v)
-  return (string.gsub(tostring(v), "|", "||"))
-end
-
 local lastRead = nil        -- server time of the last applied read (the throttle)
 local trailingQueued = false
 local retryQueued = false
 local failures = 0
 local firstOfSession = true -- cleared only after Store.ApplyRead ran (D6, G2)
 local lastLog, lastLogAt = nil, nil
-local said = {}             -- do-not-invite ids already said this session
 local demoGen = 0           -- +1 each time M.Demo()'s (on, state) changes; never saved (C2, window plan D7)
 local seenOn, seenState = false, nil
 local logSeen = false       -- this session ran Store.ApplyLog (phase B D4)
@@ -77,22 +68,6 @@ function Core.PageG()
   return nil
 end
 
-function Core.DniAdd(name, guid, reason)
-  local G = Core.PageG()
-  if not G then return nil, "not in a guild" end
-  local id, err = Store.DniAdd(G, name, guid, reason, Host.Now())
-  if id then Host.Refresh() end
-  return id, err
-end
-
-function Core.DniRemove(id)
-  local G = Core.PageG()
-  if not G then return end
-  Store.DniRemove(G, id)
-  if not Core.Demo() then said[id] = nil end -- a demo remove leaves the real session's lines alone (R3)
-  Host.Refresh()
-end
-
 if not M then return end -- not registered: no event, no read (D2)
 
 local read
@@ -105,16 +80,6 @@ local function retry()
     retryQueued = false
     read()
   end)
-end
-
-local function sayHits(G)
-  if not Host.IsOfficer() then return end
-  for _, hit in ipairs(Store.DniHits(G)) do
-    if not said[hit.id] then
-      said[hit.id] = true
-      Host.Say(string.format(T_DNI, esc(hit.name), esc(hit.why or "")))
-    end
-  end
 end
 
 -- Feats.Check on the real G (never the demo G, D13) with D4's ctx; answers the error when it throws, so the caller
@@ -186,7 +151,6 @@ read = function()
   local _, ownErr = own(G, now, { money = Host.Money(), zone = Host.Zone(), expeditions = Host.Expeditions() })
   err = err or ownErr -- the first error wins (f6656)
   ns.AnnalsModule.FactsDirty(G)
-  sayHits(G)
   Host.Refresh()
   if err then error(err, 0) end -- recorded by the Host once the read is done
 end

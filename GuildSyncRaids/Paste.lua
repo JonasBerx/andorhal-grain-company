@@ -10,7 +10,7 @@ if not ns.M then return end
 
 local M = ns.M
 local K = M.Kit
-local C, T = K.Tokens.colour, K.Tokens.text -- a text role is read in a function only (made on the first read)
+local T = K.Tokens.text -- a text role is read in a function only (made on the first read)
 local STEPS = "1. On the website's /officers/ page press \"Copy for the game\".\n2. Paste it below (Ctrl+V).\n"
   .. "3. Check what was read, then press Share with the guild."
 local SHARING = "Sharing sends it to every guildmate with the addon. Stay online until it has gone out."
@@ -119,14 +119,8 @@ local function readPaste(text)
     text2 = "Held now: data from " .. ns.When("%H:%M", h.at or h.gen or 0) .. " by " .. ns.Who(rows, h.by)
       .. ". This paste is not newer, so nothing is shared."
   elseif whyPlan == "records" then
-    local n, m = tonumber(info.rosters) or 0, tonumber(info.rosterRecords) or 0
-    local held = ""
-    if n > 0 then
-      held = "; " .. n .. (n == 1 and " roster holds " or " rosters hold ") .. m .. (m == 1 and " record" or " records")
-    end
     text2 = "Too many records to share (" .. tostring(info.xCount or 0) .. " cancelled raids still held"
-      .. (info.oldestExpiry and (", the oldest goes " .. ns.When("%a %d %b %H:%M", info.oldestExpiry)) or "")
-      .. held .. ")."
+      .. (info.oldestExpiry and (", the oldest goes " .. ns.When("%a %d %b %H:%M", info.oldestExpiry)) or "") .. ")."
   elseif whyPlan == "parts" then
     text2 = esc(info.name) .. " is too big to share."
   elseif whyPlan == "teams" then
@@ -148,15 +142,17 @@ local function cancel()
   ns.EndPaste()
 end
 
+local HUB_WHY = { roster = true, partial = true, officer = true } -- ns.OfficerCheck's whys
+
 local function share()
   if not P.cal then return end
-  local okShare, why = ns.Share(P.cal) -- looked up at click time
+  local okShare, why, text = ns.Share(P.cal) -- looked up at click time
   if okShare then
     cancel()
   else
     P.cal = nil
-    refuse(why == "officer" and "Only an officer can share, once the guild roster is read."
-      or ("Not shared (" .. tostring(why) .. "). Paste it again."))
+    -- The hub's officer check refuses with its own sentence (issue #152).
+    refuse(HUB_WHY[why] and text or ("Not shared (" .. tostring(why) .. "). Paste it again."))
   end
 end
 
@@ -182,26 +178,9 @@ function ns.BuildPaste(card)
   P.steps:SetWordWrap(true)
   P.steps:SetPoint("TOPLEFT", 12, -48)
   P.steps:SetText(STEPS)
-  -- The paste box (d636): the Inset one level up with the kit's pillBg fill, 0.2's multi-line EditBox as the scroll
-  -- child.
-  P.inset = K.Inset(body) or CreateFrame("Frame", nil, body)
+  -- The paste box (d636): ns.InsetTextBox (Page.lua), one level up.
+  P.inset, P.box = ns.InsetTextBox(body, 0)
   P.inset:SetFrameLevel(level)
-  local fill = P.inset:CreateTexture(nil, "ARTWORK")
-  fill:SetAllPoints(P.inset)
-  fill:SetColorTexture(C.pillBg[1], C.pillBg[2], C.pillBg[3], C.pillBg[4])
-  local scroll, spare = ns.ScrollArea(P.inset)
-  scroll:SetPoint("TOPLEFT", 8, -7)
-  scroll:SetPoint("BOTTOMRIGHT", -22, 7)
-  spare:Hide()
-  P.box = CreateFrame("EditBox", nil, scroll)
-  P.box:SetMultiLine(true)
-  P.box:SetMaxLetters(0)
-  P.box:SetAutoFocus(false)
-  P.box:SetFontObject("ChatFontNormal")
-  P.box:SetWidth(400)
-  scroll:SetScrollChild(P.box)
-  scroll:SetScript("OnSizeChanged", function(_, w) if w then P.box:SetWidth(w) end end)
-  P.box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   P.box:SetScript("OnTextChanged", function(self) M.Safe(function() readPaste(self:GetText()); place() end) end)
   -- Under the box (place): the read-back card (one level up) or the refusal.
   P.readback = K.Card(body, 412, 70) or CreateFrame("Frame", nil, body)

@@ -121,7 +121,7 @@ end
 
 -- ---------- SayLine ----------
 
--- The saved table only when it is a v1 table (the guards of Raids.lua:115-122); never made or replaced here.
+-- The saved table only when it is a v1 table (the guards of ns.DB in Raids.lua); never made or replaced here.
 local function saved()
   local db = GuildSyncRaidsDB
   if type(db) == "table" and db.v == 1 then return db end

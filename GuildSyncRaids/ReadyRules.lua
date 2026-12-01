@@ -3,7 +3,7 @@ if not ns.M then return end
 
 -- Pure ready-check rules (S9 L2, Raids 0.5 Ready): sorting the own auras into the four categories (Classify), the
 -- raids_r wire text of a report and of an ask (Pack / Unpack), the leader's table (Table), who misses what (Missing,
--- Summary, Answered) and the raid chat line (ChatLine). No client calls; only string, table, math.
+-- Summary, Answered, State, Lacking, CountLine) and the raid chat line (ChatLine). Pure: string, table and math only.
 -- Wire text: fields joined by FSEP "~", the ids of one category joined by LSEP ",", numbers in decimal, keys verbatim.
 --   report: Y ~ key ~ at ~ leader ~ flask ids ~ elixir ids ~ food ids ~ world ids ~ fire
 --   ask:    A ~ by ~ at ~ leader
@@ -236,4 +236,34 @@ function R.ChatLine(missing)
     if #s <= R.CHATMAX then return s end
   end
   return nil
+end
+
+-- A row's state for the leader's list (wave 4): "cannot" (its own read failed), "none" (no answer), "missing" (it
+-- answered and a counted category is empty) or "ready". opts as in Missing: a category that is not on is not counted.
+function R.State(row, opts)
+  if row.cannot then return "cannot" end
+  if not row.report then return "none" end
+  for _, cat in ipairs(R.CATS) do
+    if opts and opts[cat] and #(row.report[cat] or {}) == 0 then return "missing" end
+  end
+  return "ready"
+end
+
+-- The rows that are not ready, in their order, and the counts { ready, missing, none, cannot }.
+function R.Lacking(rows, opts)
+  local out, n = {}, { ready = 0, missing = 0, none = 0, cannot = 0 }
+  for _, row in ipairs(rows or {}) do
+    local s = R.State(row, opts)
+    n[s] = n[s] + 1
+    if s ~= "ready" then out[#out + 1] = row end
+  end
+  return out, n
+end
+
+-- "27 ready, 4 missing something", then ", 2 no answer" and ", 1 not read" while there are any (n from Lacking).
+function R.CountLine(n)
+  local text = n.ready .. " ready, " .. n.missing .. " missing something"
+  if n.none > 0 then text = text .. ", " .. n.none .. " no answer" end
+  if n.cannot > 0 then text = text .. ", " .. n.cannot .. " not read" end
+  return text
 end

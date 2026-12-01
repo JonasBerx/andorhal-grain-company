@@ -1,8 +1,8 @@
 local _, ns = ...
 if not ns.M then return end
 
--- The Ready tab's body (S9 L2, Raids 0.5 Ready), drawn by ns.DrawReady(card, ev, layout, top, events) from
--- ns.ReadyState() (or the demo state): the raid leader's table of who is missing what (mock s4r2-1) and a raider's own
+-- The Ready check section of the Tonight tab (S9 L2; wave 4), drawn by ns.DrawReady(card, ev, layout, top, events) from
+-- ns.ReadyState() (or the demo state): the raid leader's table of the raiders who are not ready and a raider's own
 -- read with Check my buffs (mock s4r2-2). The leader view shows for the role recorded at the check or a live leader or
 -- assistant (d1244); Ask again and Missing to raid chat follow the live answer only, checked again at click. This file
 -- sends nothing and says nothing in chat: Missing to raid chat only fills the chat box (ns.OpenChat). Every name goes
@@ -21,8 +21,8 @@ local CATS = ns.ReadyRules.CATS
 local LABEL = { flask = "Flask", elixir = "Elixirs", food = "Food", world = "World buffs" }
 local HEADS = { "Name", "Flask", "Elixirs", "Food", "World", "Fire res" }
 local COLW = { 44, 50, 40, 44, 50 } -- Flask, Elixirs, Food, World, Fire res; the name column takes the rest
-local NO_ANSWER = "no answer (no Raids 0.5, or offline)"
-local ROLE_WHY = "Only the raid leader or an assistant can do this."
+local NO_ANSWER = "no answer (offline, or without the Raids addon)"
+local ROLE_WHY = ns.Text.LEADS
 local NOBODY_WHY = "Nobody is missing anything."
 local HOLD_WHY = "You asked a moment ago: wait a few seconds."
 local HOVER = "Hover a cell for the buff names."
@@ -190,7 +190,9 @@ local function build(card)
     if askWhy() then return end
     local why = ns.ReadyAsk()
     if why == nil then lastAsk = now() end
-    V.barText = why and ("Not asked: " .. tostring(why) .. ".") or nil
+    -- a shared sentence (ns.Text) is shown as it is; a reason word gets the "Not asked" frame
+    if why then why = tostring(why) end
+    V.barText = why and (why:find("%.$") and why or ("Not asked: " .. why .. ".")) or nil
     redraw()
   end)
   -- the raider's own read
@@ -285,6 +287,9 @@ local function drawRows(V, st, rows, opts, mark, cw)
   return xs
 end
 
+-- The leader's view in a pane paneH high: the head line with the count line ("n ready, n missing something"), the
+-- table of the raiders who are not ready (R.Lacking: missing something, no answer, not read), and at the pane's
+-- bottom the summary over the two buttons. Nobody to list: no column heads and no table.
 local function drawLeader(V, st, isDemo, IW, barRel)
   local rows = st.rows or {}
   local opts = ns.ReadyOptions()
@@ -292,6 +297,7 @@ local function drawLeader(V, st, isDemo, IW, barRel)
   local y = 2
   local heard = tonumber(st.heard) or 0
   local hidden = not isDemo and type(st.roster) ~= "table"
+  local lacking, counts = ns.ReadyRules.Lacking(rows, opts)
   local text
   if not st.checkAt then
     text = "No ready check yet. Start one from the raid frame; the answers show here."
@@ -301,11 +307,10 @@ local function drawLeader(V, st, isDemo, IW, barRel)
     if hidden then
       text = text .. "."
     else
-      local n, m = ns.ReadyRules.Answered(rows)
       -- names Ready.lua dropped for not being on the roster (24.name-key)
       local drop = st.dropped and tonumber(st.dropped.roster) or 0
-      text = text .. ": " .. n .. " of " .. m .. " answered (" .. heard .. " heard"
-        .. (drop > 0 and (", " .. drop .. " not on the roster") or "") .. ")."
+      text = text .. ": " .. ns.ReadyRules.CountLine(counts)
+        .. (drop > 0 and (", " .. drop .. " not on the roster") or "") .. "."
     end
   end
   y = place(V.head, 4, y, IW - 8, text) + 4
@@ -319,13 +324,14 @@ local function drawLeader(V, st, isDemo, IW, barRel)
   V.ask:SetPoint("TOPRIGHT", V.chat, "TOPLEFT", -6, 0)
   V.ask:SetEnabled(askWhy() == nil)
   V.chat:SetEnabled(chatWhy() == nil)
-  local table_ = st.checkAt and not hidden
+  local known = st.checkAt and not hidden
+  local table_ = known and #lacking > 0
   for _, h in ipairs(V.heads) do h:SetShown(table_) end
   V.rule:SetShown(table_)
   V.scroll:SetShown(table_)
   V.summary:Hide()
   V.hover:Hide()
-  if not table_ then
+  if not known then
     if st.checkAt then
       place(V.hidden, 4, y, IW - 8, "The game hid the raid's names here: " .. heard
         .. (heard == 1 and " report heard from guild members." or " reports heard from guild members."))
@@ -340,7 +346,11 @@ local function drawLeader(V, st, isDemo, IW, barRel)
   local sumY = barRel - 6 - sumH
   V.summary:ClearAllPoints()
   V.summary:SetPoint("TOPLEFT", 4, -sumY)
-  local xs = drawRows(V, st, rows, opts, mark, cw)
+  if not table_ then
+    if V.barText then place(V.hover, 4, y, IW - 8, V.barText, ns.GREY) end
+    return
+  end
+  local xs = drawRows(V, st, lacking, opts, mark, cw)
   for i, h in ipairs(V.heads) do
     at(h, xs[i], -y)
     h:SetWidth(i == 1 and (xs[2] - xs[1] - 4) or COLW[i - 1])
@@ -349,26 +359,32 @@ local function drawLeader(V, st, isDemo, IW, barRel)
   at(V.rule, 2, -y)
   V.rule:SetSize(IW - 4, 1)
   y = y + 3
-  -- the note line: the result of the last click, else how many rows are below the fold and the hover hint
+  -- the note line: the result of the last click, else how many rows are below the fold and the hover hint. Without a
+  -- result the note goes when fewer than two rows would fit over it (a short section under ticket 57's slot).
   local noteH = place(V.hover, 4, 0, IW - 8, V.barText or HOVER, ns.GREY)
   local noteY = sumY - 2 - noteH
   local h = math.max(ROW_H, noteY - 2 - y)
-  local more = #rows - math.floor(h / ROW_H)
+  local more = #lacking - math.floor(h / ROW_H)
   if not V.barText and more > 0 then
     noteH = place(V.hover, 4, 0, IW - 8, "+" .. more .. " more (scroll). " .. HOVER)
     noteY = sumY - 2 - noteH
     h = math.max(ROW_H, noteY - 2 - y)
   end
-  V.hover:ClearAllPoints()
-  V.hover:SetPoint("TOPLEFT", 4, -noteY)
+  if not V.barText and h < 2 * ROW_H then
+    V.hover:Hide()
+    h = math.max(ROW_H, sumY - 2 - y)
+  else
+    V.hover:ClearAllPoints()
+    V.hover:SetPoint("TOPLEFT", 4, -noteY)
+  end
   V.scroll:ClearAllPoints()
   V.scroll:SetPoint("TOPLEFT", V.lead, "TOPLEFT", 0, -y)
   V.scroll:SetSize(cw, h)
   V.child:SetWidth(cw)
-  V.child:SetHeight(math.max(10, #rows * ROW_H))
+  V.child:SetHeight(math.max(10, #lacking * ROW_H))
 end
 
-local function drawRaider(V, st, isDemo, IW)
+local function drawRaider(V, st, isDemo, IW, paneH)
   local own, y = st.own, 2
   local text
   local when = ns.When("%H:%M", st.ownAt or st.checkAt or 0)
@@ -401,7 +417,9 @@ local function drawRaider(V, st, isDemo, IW)
   elseif st.why then
     y = place(V.cannot, 4, y, IW - 8, "Cannot read now (" .. esc(HIDES[st.why] or st.why) .. ").") + 6
   end
-  y = place(V.note, 4, y, IW - 8, NOTE) + 6
+  -- the note goes when it and the button would not fit in the pane (a short section under ticket 57's slot)
+  local noteEnd = place(V.note, 4, y, IW - 8, NOTE)
+  if noteEnd + 6 + 24 > paneH then V.note:Hide() else y = noteEnd + 6 end
   at(V.check, 4, -y)
   V.side:ClearAllPoints()
   V.side:SetPoint("LEFT", V.check, "RIGHT", 8, 0)
@@ -411,7 +429,45 @@ local function drawRaider(V, st, isDemo, IW)
   if V.barText then place(V.result, 4, y + 28, IW - 8, V.barText, ns.GREY) end
 end
 
--- ev nil hides the pane, its rows and its buttons (the Sign-ups and Pulls tabs, the empty state).
+-- The room the section keeps on the Tonight tab (ns.ReadyRoom), by what it draws: the raider's own read, the leader's
+-- view before the first check (the head line, a result line and the buttons), the leader's table.
+local ROOM_MINE, ROOM_FIRST, ROOM_TABLE = 190, 100, 128
+
+-- Whether the leader's view draws: an officer in demo, else the role recorded at the check or a live lead or assist.
+local function leaderView(st, isDemo)
+  if isDemo then
+    local me = ns.MyKey()
+    return (me and ns.IsOfficer(me)) and true or false
+  end
+  return st.role == "leader" or live()
+end
+
+-- The least height the section needs now; RaidView.lua gives ticket 57's slot the rest of the Tonight tab. Before the
+-- first check the leader's view is short, unless the gate line shows too.
+function ns.ReadyRoom()
+  local st, isDemo = current()
+  if not leaderView(st, isDemo) then return ROOM_MINE end
+  if not st.checkAt and (isDemo or not gateLine()) then return ROOM_FIRST end
+  return ROOM_TABLE
+end
+
+-- The Ready check's state in a few words, for step 3 of ticket 57's strip: the count line ("27 ready, 4 missing
+-- something"), "no ready check yet", or the reports heard while the game hides the raid's names; nil for a player
+-- without the leader's view. Raw text: the caller escapes it.
+function ns.ReadyStep()
+  local st, isDemo = current()
+  if not leaderView(st, isDemo) then return nil end
+  if not st.checkAt then return "no ready check yet" end
+  if not isDemo and type(st.roster) ~= "table" then
+    local heard = tonumber(st.heard) or 0
+    return heard .. (heard == 1 and " report heard" or " reports heard")
+  end
+  local _, counts = ns.ReadyRules.Lacking(st.rows or {}, ns.ReadyOptions())
+  return ns.ReadyRules.CountLine(counts)
+end
+
+-- ev nil hides the pane, its rows and its buttons (every tab but Tonight, the empty state). The pane runs from top
+-- (under the tabs, or under ticket 57's slot) to 6 above the card's bottom, with the leader's buttons at its bottom.
 function ns.DrawReady(card, ev, layout, top, events)
   local V = rawget(card, "readyView") or build(card)
   if not ev then
@@ -421,24 +477,19 @@ function ns.DrawReady(card, ev, layout, top, events)
   local L = layout or ns.Layout()
   local IW = L.viewW - 24
   top = top or 0
-  local barRel = L.cardH - 24 - 34 - top
+  local paneH = math.max(1, L.cardH - 6 - top)
+  local barRel = paneH - 26
   at(V.pane, 12, -top)
-  V.pane:SetSize(IW, math.max(1, L.cardH - 4 - top))
+  V.pane:SetSize(IW, paneH)
   V.pane:Show()
   if V.key ~= ev.key then
     V.key, V.barText = ev.key, nil
     V.scroll:SetVerticalScroll(0)
   end
   local st, isDemo = current()
-  local leader
-  if isDemo then
-    local me = ns.MyKey()
-    leader = (me and ns.IsOfficer(me)) and true or false
-  else
-    leader = st.role == "leader" or live()
-  end
+  local leader = leaderView(st, isDemo)
   V.lead:SetShown(leader)
   V.mine:SetShown(not leader)
   V.result:Hide()
-  if leader then drawLeader(V, st, isDemo, IW, barRel) else drawRaider(V, st, isDemo, IW) end
+  if leader then drawLeader(V, st, isDemo, IW, barRel) else drawRaider(V, st, isDemo, IW, paneH) end
 end

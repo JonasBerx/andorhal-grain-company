@@ -367,11 +367,23 @@ local function queueOwnP(st, key)
   end })
 end
 
+-- The officer-record tap (API 12): an accepted record of an officer domain, received or minted here, goes to Officer.lua
+-- with the store's describe. An own record's msg is the one build would send.
+local function tap(st, key, msg, by, t, received)
+  if st.rule ~= "officer" then return end
+  if not msg then
+    local ok, m = pcall(st.store.build, key, t)
+    msg = ok and m or nil
+  end
+  ns.Officer.Tapped(st.title or st.id, st.id, key, by, t, st.store.describe, msg, received)
+end
+
 -- The owner's rev and hash: rev above both now and `above`, hash of the store's content.
 local function mint(st, key, t, above)
   local r = st.store.get(key)
   local rev = math.max(floor(t), ((r and r.rev) or 0) + 1, (above or 0) + 1)
   st.store.stamp(key, rev, Wire().Hash(st.store.content(key) or ""))
+  tap(st, key, nil, Comm.MyKey(), t, false)
 end
 
 local scheduleH
@@ -456,6 +468,7 @@ H.record = function(st, msg, from, t)
       end
     end
     store.merge(msg, t)
+    tap(st, msg.key, msg, Wire().Key(msg.by), t, true)
   end
 end
 
@@ -553,7 +566,7 @@ local function attach(id, store, title, pull)
   if D[id] then return nil, "already attached" end -- f1178: one store and one queue source per domain
   local kinds = not pull and (store.kinds or { round = "H", digest = "D", ask = "R", record = "P" }) or {}
   local st = {
-    id = id, store = store, pull = pull, prefix = spec.prefix, rule = store and store.recordRule,
+    id = id, title = title, store = store, pull = pull, prefix = spec.prefix, rule = store and store.recordRule,
     channel = spec.audience == "officers" and "OFFICER" or "GUILD", maxChunks = spec.maxChunks or 16,
     kinds = kinds,
     guard = newGuard(not pull and (kinds.record or "P") or nil), queue = {}, held = nil, ownQueued = {}, pending = {}, heard = {}, hGen = 0, started = pull and true or false,
@@ -1229,6 +1242,21 @@ end
 function Sync.Open(id)
   local st = D[id]
   return st and { open = st.open, cancels = st.cancels } or nil
+end
+
+-- NewestRev(id): the highest record rev the domain's store holds, or nil (API 12's last-heard; reads the store only).
+function Sync.NewestRev(id)
+  local st = D[id]
+  if not st or not st.store then return nil end
+  local ok, best = pcall(function()
+    local top
+    for _, k in ipairs(st.store.keys() or {}) do
+      local r = st.store.get(k)
+      if r and validRev(r.rev) and (not top or r.rev > top) then top = r.rev end
+    end
+    return top
+  end)
+  return ok and best or nil
 end
 
 function Sync.Stats(id)

@@ -85,6 +85,8 @@ end
 local function changed()
   S.version = S.version + 1
   namesChanged()
+  local M = CraftHost.M -- the hub's "facts" for the skill fact (ticket 158); nil before Register
+  if M and M.FactsChanged then M.FactsChanged() end
 end
 
 -- Names of a stored directory record: recipe spell names, and item names already in the client's cache. Raises

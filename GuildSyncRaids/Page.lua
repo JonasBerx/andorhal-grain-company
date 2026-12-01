@@ -8,6 +8,8 @@ if not ns.M then return end
 -- Owner cards (raid suite F1, plan Task 4): a file later in the TOC sets ns.Cards[name] = { build, draw, officers };
 -- ns.ShowCard(name) puts that card's own K.Card host in the right column (made on its first show), and the header's
 -- "My wish list" (wish) and "All notes" (notes, officers) buttons toggle it. build and draw each run under M.Safe.
+-- An entry's wide (wave 4; true, or a function asked at every draw) gives its card the page's whole width while it
+-- is or answers true: the raid list hides and draw gets a copy of the layout with viewW = L.wideW and wide = true.
 
 local M, Rules = ns.M, ns.Rules
 local K = M.Kit
@@ -146,8 +148,9 @@ function ns.Layout(w, h)
   local W = math.max(586, tonumber(w) or 726)
   local H = math.max(388, tonumber(h) or 508)
   local listW = math.min(280, math.max(220, 220 + math.floor((W - 586) * 60 / 140)))
+  -- wideW: the page's whole width (listW + gap + viewW), the width of a wide owner card.
   return { listW = listW, viewW = W - listW - 10, gap = 10, cardH = H - 38, banner = (H >= 508) and 100 or 64,
-    thumbs = listW >= 280 }
+    thumbs = listW >= 280, wideW = W }
 end
 
 -- The status pill's words (escaped) and tone for meKey on ev; short for the list rows.
@@ -172,6 +175,37 @@ function ns.ScrollArea(parent)
   scroll:SetScrollChild(child)
   scroll:SetScript("OnSizeChanged", function(_, w) if w then child:SetWidth(w) end end)
   return scroll, child
+end
+
+-- The one multi-line text box (#137 item 10; the kit has no multi-line box at API 11, M.Kit.InputBox is one line):
+-- a raw EditBox with the kit's highlight text font as the scroll child of an ns.ScrollArea on parent. letters caps
+-- the text (0: no cap); Escape clears the focus. The caller anchors scroll. -> box, scroll.
+function ns.TextBox(parent, letters)
+  local scroll, spare = ns.ScrollArea(parent)
+  spare:Hide()
+  local box = CreateFrame("EditBox", nil, scroll)
+  box:SetMultiLine(true)
+  box:SetMaxLetters(letters or 0)
+  box:SetAutoFocus(false)
+  box:SetFontObject(T.highlight)
+  box:SetWidth(400)
+  scroll:SetScrollChild(box)
+  scroll:SetScript("OnSizeChanged", function(_, w) if w then box:SetWidth(w) end end)
+  box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  return box, scroll
+end
+
+-- ns.TextBox in an Inset with the kit's pillBg fill (Load raid data, the wish list's entry, the loot window's
+-- reserves). -> inset, box.
+function ns.InsetTextBox(parent, letters)
+  local inset = K.Inset(parent) or CreateFrame("Frame", nil, parent)
+  local fill = inset:CreateTexture(nil, "ARTWORK")
+  fill:SetAllPoints(inset)
+  fill:SetColorTexture(C.pillBg[1], C.pillBg[2], C.pillBg[3], C.pillBg[4])
+  local box, scroll = ns.TextBox(inset, letters)
+  scroll:SetPoint("TOPLEFT", 8, -7)
+  scroll:SetPoint("BOTTOMRIGHT", -22, 7)
+  return inset, box
 end
 
 -- ---------- page state ----------
@@ -207,6 +241,20 @@ function ns.Select(key)
   if ui then ns.RefreshPage(ui.page) end
 end
 
+-- The chosen raid's tab (RaidView.lua's keys: "signups", "groups", "tonight", "notes", "loot", "pulls"), then a redraw.
+-- A key that is not shown on the chosen raid draws as Sign-ups, as a click would.
+function ns.ShowTab(key)
+  ns.PageState.tab = key
+  if ui then ns.RefreshPage(ui.page) end
+end
+
+-- The Loot tab's part for whoever runs the loot (wave 4): "log" shows the loot log (ns.DrawLoot), anything else the
+-- loot window (ns.DrawLootRun). Kept for the session in ns.PageState.lootPart ("log" or nil), then a redraw.
+function ns.LootPart(part)
+  ns.PageState.lootPart = (part == "log") and "log" or nil
+  if ui then ns.RefreshPage(ui.page) end
+end
+
 -- Officers only; anyone else: no-op.
 function ns.StartPaste()
   if not ns.IsOfficer(ns.MyKey()) then return end
@@ -239,6 +287,22 @@ local function placeRight(c, L)
   c:SetPoint("TOPLEFT", L.listW + L.gap, -38)
 end
 
+-- Whether an owner card wants the page's whole width now: its entry's wide is true, or a function that answers
+-- exactly true (asked under M.Safe at every draw; a throw, or any other answer, is the right column).
+local function wantsWide(entry)
+  if entry.wide == true then return true end
+  if type(entry.wide) ~= "function" then return false end
+  local good, v = M.Safe(entry.wide)
+  return (good and v == true) and true or false
+end
+
+-- A wide owner card's host at layout L: the page's whole width from the left edge.
+local function placeWide(c, L)
+  c:SetSize(L.wideW, L.cardH)
+  c:ClearAllPoints()
+  c:SetPoint("TOPLEFT", 0, -38)
+end
+
 local function applyLayout(w, h)
   if not ui then return end
   local L = ns.Layout(w, h)
@@ -247,7 +311,7 @@ local function applyLayout(w, h)
   ui.listCard:ClearAllPoints()
   ui.listCard:SetPoint("TOPLEFT", 0, -38)
   for _, c in ipairs({ ui.viewCard, ui.pasteCard }) do placeRight(c, L) end
-  for _, c in pairs(ui.cards) do placeRight(c, L) end
+  for _, c in pairs(ui.cards) do placeRight(c, L) end -- RefreshPage places the shown one again, wide or not
   ns.RefreshPage(ui.page)
 end
 
@@ -307,7 +371,7 @@ local function drawAge(view, rows, t)
   local held = view.held
   local text
   if not held then
-    text = "No raid data yet."
+    text = ns.Text.NO_DATA
   elseif tonumber(held.at) then
     text = "Data from " .. ns.When("%H:%M", held.at) .. " (" .. ns.Who(rows, held.by) .. "), " .. ago(t - held.at)
       .. " ago"
@@ -372,13 +436,25 @@ function ns.RefreshPage(page)
   drawAge(view, rows, t)
   -- The cards' contents, each looked up at call time (nil: the card stays empty).
   if ns.DrawList then ns.DrawList(ui.listCard, view, rows, t, ui.layout) end
-  -- A shown owner card hides the view, the paste card and every other host card.
+  -- A shown owner card hides the view, the paste card and every other host card. While it wants the page's width
+  -- (asked at every draw) it is placed wide, the raid list hides too, and its draw gets the wide copy of the layout.
   local host = entry and hostFor(S.card, entry)
+  local wide = entry ~= nil and wantsWide(entry)
+  local cardL = ui.layout
+  if host and wide then
+    placeWide(host, ui.layout)
+    cardL = {}
+    for k, v in pairs(ui.layout) do cardL[k] = v end
+    cardL.viewW, cardL.wide = ui.layout.wideW, true
+  elseif host then
+    placeRight(host, ui.layout)
+  end
   for name, c in pairs(ui.cards) do c:SetShown(entry ~= nil and name == S.card) end
+  ui.listCard:SetShown(not wide)
   ui.viewCard:SetShown(not S.pasting and not entry)
   ui.pasteCard:SetShown(S.pasting and not entry)
   if entry then
-    if not broken[host] then M.Safe(entry.draw, host, view, rows, t, ui.layout) end
+    if not broken[host] then M.Safe(entry.draw, host, view, rows, t, cardL) end
   elseif S.pasting then
     if ns.DrawPaste then ns.DrawPaste(ui.pasteCard, view, rows, t, ui.layout) end
   elseif ns.DrawView then

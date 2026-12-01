@@ -10,6 +10,8 @@
 -- string, read at each draw and redrawn on the hub's "facts" event for expeditions (issue 6, §1.3); without Expeditions
 -- or that fact the line hides and takes no space. When
 -- the right column runs past the body, the cost line goes first, then this line.
+-- Issue #150 (API 12): a refused hide shows the hub's officer sentence; the cost line is the hub's last-heard wording
+-- (ns.CompanyLastHeard), hidden once an officer is heard this session; ns.OfficerNeeds feeds Module.lua's officer.needs.
 
 local _, ns = ...
 
@@ -36,9 +38,11 @@ local REFUSAL = {
   cap = "You gave the most this project takes from one player.", closed = "Sales are closed until the draw.",
   rolled = "The week has moved on; try again.", max = "Ten tickets a week is the most.",
   clock = "No server clock yet.", unknown = "That player is not in the guild.",
-  officer = "Only officers can do this.", self = "You cannot hide yourself.",
+  self = "You cannot hide yourself.",
   full = "The hide list is full. Unhide someone first.",
 }
+
+local HUB_WHY = { roster = true, partial = true, officer = true } -- GuildSync.Comm.OfficerCheck's reasons (API 12)
 
 local C = { group = "title", rows = {}, groups = {}, give = {}, page = 1 }
 
@@ -462,6 +466,15 @@ local function untilText(s)
   return h > 0 and (h .. " h " .. m .. " min") or (m .. " min")
 end
 
+-- the hub's last-heard age, as NoticeBoard words it
+local function ago(s)
+  s = math.max(0, s)
+  if s < 3600 then return math.floor(s / 60) .. " min ago" end
+  if s < 86400 then return math.floor(s / 3600) .. " h ago" end
+  local days = math.floor(s / 86400)
+  return days .. (days == 1 and " day ago" or " days ago")
+end
+
 local function drawLottery(B)
   local st, L = ns.CompanyState(), ns.Lottery()
   local now = ns.Now()
@@ -517,7 +530,11 @@ local function drawLottery(B)
   C.last1:SetShown(d ~= nil and not won)
   C.last2:SetShown(sold)
   C.won:SetShown(won)
-  C.cost:Show()
+  -- the hub's last-heard wording (issue #150); nothing once an officer was heard this session
+  local heard, at = ns.CompanyLastHeard()
+  C.cost:SetShown(not heard)
+  C.cost:SetText(at and ("No officer heard this session; last officer update " .. ago(now - at) .. ".")
+    or "No officer heard this session.")
   if d and not sold then
     C.last1:SetText("No tickets were sold last week.")
   elseif sold and B.small then
@@ -576,6 +593,8 @@ local function act(where, fn, ...)
     C.msg = { where = where, text = "This week's tickets are on " .. ns.Escape(name or "another character") .. "." }
   elseif not good and REFUSAL[why] then
     C.msg = { where = where, text = REFUSAL[why] }
+  elseif not good and HUB_WHY[why] and type(name) == "string" then -- the hub's officer sentence (issue #150)
+    C.msg = { where = where, text = name }
   end
   C.Draw()
 end
@@ -727,8 +746,29 @@ local function build(body)
   grey(C.last2)
   C.cost = label(body)
   grey(C.cost)
-  C.cost:SetText("A hide or a draw reaches you once you have been online with an officer who carries it.")
   body:HookScript("OnSizeChanged", function() if ns.ShownGame and ns.ShownGame() == "company" then M.Safe(C.Draw) end end)
+end
+
+-- officer.needs (Module.lua, API 12): nil while the hub cannot tell (roster unread or partial, no clock) and in demo
+-- (its lottery is made up); 0 for a
+-- member and when nothing waits; 1 while last week's draw has tickets and no officer draw. open shows the Officers group.
+local function showOfficers()
+  M.OpenPage()
+  if ns.SelectGame then ns.SelectGame("company") end
+  C.group, C.msg = "officers", nil
+  ns.CompanyTab.Refresh()
+end
+
+function ns.OfficerNeeds()
+  if M.Demo() then return nil end
+  local yes, why = ns.OfficerCheck()
+  if not yes then return why == "officer" and 0 or nil end
+  local L = ns.Lottery()
+  if type(L) ~= "table" then return nil end
+  if L.waiting and type(L.waitWeek) == "number" and (tonumber(L.waitTotal) or 0) > 0 then
+    return 1, "The week " .. L.waitWeek .. " draw waits", showOfficers
+  end
+  return 0, nil, showOfficers
 end
 
 ns.CompanyTab = {

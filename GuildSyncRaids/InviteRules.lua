@@ -186,4 +186,143 @@ local function MissingText(st, max)
   return "Missing: (+" .. #names .. " more)", #names
 end
 
-ns.InviteRules = { Wanted = Wanted, Compare = Compare, Line = Line, AsSignups = AsSignups, MissingText = MissingText }
+local function seatGroup(g)
+  return type(g) == "number" and g == math.floor(g) and g >= 1 and g <= 8
+end
+
+-- 57-5. raid { { key, index, group } }, seats (Wanted's roster list), groups (planned, at most 8) ->
+-- { moves = { { kind = "set", index, group } | { kind = "swap", index, other } }, wrong, left, missing }.
+-- One pass: each member in at most one move, room freed by a move is not reused, outsiders who must make room last.
+local function SortPlan(raid, seats, groups)
+  local home, order = {}, {}
+  for _, s in ipairs(seats or {}) do
+    if type(s) == "table" and s.key ~= nil and seatGroup(s.group) and home[s.key] == nil then
+      home[s.key] = s.group
+      order[#order + 1] = s
+    end
+  end
+  local rows, byKey, room = {}, {}, {}
+  for g = 1, 8 do room[g] = 5 end
+  for _, r in ipairs(raid or {}) do
+    rows[#rows + 1] = r
+    if room[r.group] then room[r.group] = room[r.group] - 1 end
+    if r.key ~= nil then
+      byKey[r.key] = byKey[r.key] or {}
+      table.insert(byKey[r.key], r)
+    end
+  end
+  table.sort(rows, function(a, b) return a.index < b.index end)
+  local function homeOf(r) return r.key ~= nil and home[r.key] or nil end
+  local moves, used, missing, out, outIn = {}, {}, {}, {}, {}
+  local wrong = 0
+  for _, s in ipairs(order) do
+    local G, mine = s.group, byKey[s.key]
+    local inPlace = false
+    for _, r in ipairs(mine or {}) do if r.group == G then inPlace = true end end
+    if not mine then
+      missing[#missing + 1] = s.name
+    elseif not inPlace then
+      wrong = wrong + 1
+      local X = mine[1]
+      out[#out + 1] = X
+      if not used[X.index] then
+        if (room[G] or 0) > 0 then
+          room[G] = room[G] - 1
+          used[X.index] = true
+          moves[#moves + 1] = { kind = "set", index = X.index, group = G }
+        else
+          local best, rank
+          for _, P in ipairs(rows) do
+            local h = homeOf(P)
+            if P.group == G and not used[P.index] and h ~= G then
+              local pr = h == X.group and 1 or h and 2 or 3
+              if not rank or pr < rank then best, rank = P, pr end
+            end
+          end
+          if best then
+            used[X.index], used[best.index] = true, true
+            moves[#moves + 1] = { kind = "swap", index = X.index, other = best.index }
+            if rank == 3 then outIn[X.group] = (outIn[X.group] or 0) + 1 end
+          end
+        end
+      end
+    end
+  end
+  local last = math.min(groups or 0, 8)
+  for g = 1, last do
+    local needed, outsiders = 0, {}
+    for _, s in ipairs(order) do if s.group == g and byKey[s.key] then needed = needed + 1 end end
+    -- outsiders still in g after the roster moves: the unused ones plus those a swap brought in
+    for _, r in ipairs(rows) do
+      if r.group == g and not homeOf(r) and not used[r.index] then outsiders[#outsiders + 1] = r end
+    end
+    local extra = needed - (5 - #outsiders - (outIn[g] or 0))
+    for _, r in ipairs(outsiders) do
+      if extra <= 0 then break end
+      for h = last + 1, 8 do
+        if room[h] > 0 then
+          room[h] = room[h] - 1
+          used[r.index] = true
+          moves[#moves + 1] = { kind = "set", index = r.index, group = h }
+          extra = extra - 1
+          break
+        end
+      end
+    end
+  end
+  local left = 0
+  for _, X in ipairs(out) do if not used[X.index] then left = left + 1 end end
+  return { moves = moves, wrong = wrong, left = left, missing = missing }
+end
+
+-- ---------- 57 wave 4: invite results and the keyword (pure) ----------
+
+-- The client's global strings for an invite's answer, in match order, each with its kind. No English default: a
+-- missing string switches its own pattern off.
+local RESULT_STRINGS = { { "ERR_DECLINE_GROUP_S", "declined" }, { "ERR_ALREADY_IN_GROUP_S", "busy" },
+  { "ERR_BAD_PLAYER_NAME_S", "notfound" }, { "ERR_JOINED_GROUP_S", "joined" }, { "ERR_RAID_MEMBER_ADDED_S", "joined" } }
+
+local function escape(s) return (string.gsub(s, "[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
+
+-- line: a system line; lookup(name) -> the client string. -> { kind, name } for the first format that matches, else
+-- nil. A format that is not a string or does not hold exactly one %s is skipped. A player link is cut to its name.
+local function MatchResult(line, lookup)
+  if type(line) ~= "string" then return nil end
+  for _, e in ipairs(RESULT_STRINGS) do
+    local v = lookup(e[1])
+    if type(v) == "string" then
+      local left, right = string.match(v, "^(.-)%%s(.*)$")
+      if left and not string.find(right, "%s", 1, true) then
+        local name = string.match(line, "^" .. escape(left) .. "(.+)" .. escape(right) .. "$")
+        if name then
+          name = string.match(name, "^|Hplayer:([^:|]+)") or name
+          return { kind = e[2], name = name }
+        end
+      end
+    end
+  end
+  return nil
+end
+
+local function trim(s) return (string.match(s, "^%s*(.-)%s*$")) end
+
+-- The whole text is the keyword: both trimmed, case ignored, plain equality.
+local function KeywordMatch(text, keyword)
+  if type(text) ~= "string" or type(keyword) ~= "string" then return false end
+  local t = string.lower(trim(text))
+  return t ~= "" and t == string.lower(trim(keyword))
+end
+
+local WORD_WHY = "the keyword is 1 to 20 characters, with no space and no |"
+
+-- A keyword as stored: trimmed, 1 to 20 characters, no space, no |, lower-case; else nil and the why.
+local function KeywordWord(arg)
+  if type(arg) ~= "string" then return nil, WORD_WHY end
+  local w = trim(arg)
+  if #w < 1 or #w > 20 or string.find(w, "[%s%c]") or string.find(w, "|", 1, true) then return nil, WORD_WHY end
+  return string.lower(w)
+end
+
+ns.InviteRules = { Wanted = Wanted, Compare = Compare, Line = Line, AsSignups = AsSignups, MissingText = MissingText,
+  SortPlan = SortPlan, RESULT_STRINGS = RESULT_STRINGS, MatchResult = MatchResult, KeywordMatch = KeywordMatch,
+  KeywordWord = KeywordWord }

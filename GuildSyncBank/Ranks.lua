@@ -129,6 +129,47 @@ function Ranks.RanksLine()
   return nil
 end
 
+-- ---------- the hub's officer hooks (API 12, issue #149) ----------
+
+-- Roles() -> { { label = "Banker", yes, why } } | nil: nil (unknown) until the roster is read whole and rank names are.
+function Ranks.Roles()
+  local _, partial, _, known = GuildSync.Comm.Roster()
+  if not known or partial or Ranks.State() ~= "ready" then return nil end
+  local rank, officer = Ranks.Mine()
+  local named = type(rank) == "string" and rank:lower() == BANKER
+  local why = not named and "rank not named Banker"
+    or officer and "rank named Banker" or "rank named Banker, not counted as an officer"
+  return { { label = "Banker", yes = named and officer and true or false, why = why } }
+end
+
+local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+
+-- Needs() -> count | nil, line, open: for a bank character, open member requests plus pending sends (those the Banker
+-- tab's Cancel send hid on this client left out, PageBanker.lua's hideKey); 0 for anyone else; nil while unknown.
+function Ranks.Needs()
+  local _, partial, _, known = GuildSync.Comm.Roster()
+  if not known or partial or Ranks.State() ~= "ready" then return nil end
+  local me = GuildSync.Comm.MyKey()
+  if not Ranks.IsBankChar(me) then return 0 end
+  local view = ns.Data(GuildSync.Compat.Plain(M.Compat.call("GetServerTime")), true).view
+  local hidden = type(ns.DB().hidden) == "table" and ns.DB().hidden or {}
+  local asks, sends = 0, 0
+  for _, q in ipairs(view.requests) do
+    if q.answer == nil then asks = asks + 1 end
+  end
+  for _, req in ipairs(view.reqs) do
+    for m, s in pairs(req.sends) do
+      if s.status == "pending" and hidden[tostring(req.id) .. "@" .. tostring(m) .. "@" .. tostring(s.at)] == nil then
+        sends = sends + 1
+      end
+    end
+  end
+  return asks + sends, plural(asks, "request") .. ", " .. plural(sends, "send") .. " to confirm", function()
+    M.OpenPage()
+    ns.Page.Open("banker")
+  end
+end
+
 function Ranks.OnChange(fn)
   if type(fn) ~= "function" then error("ns.Ranks.OnChange: the listener is not a function", 2) end
   changed[#changed + 1] = fn

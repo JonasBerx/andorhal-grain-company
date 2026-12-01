@@ -46,7 +46,7 @@ local M = GuildSync and GuildSync.RegisterModule({
   id = "expeditions",
   title = "Expeditions",
   version = "0.1",
-  needs = 9,
+  needs = 12,
   -- Seams 13. The probe (Probe.lua) calls each one through M.Compat.Try; later slices read them through M.Compat.call.
   apis = { "GetServerTime",
     optional = { "C_DateAndTime.GetSecondsUntilDailyReset", "C_Map.GetBestMapForUnit", "C_Map.GetPlayerMapPosition",

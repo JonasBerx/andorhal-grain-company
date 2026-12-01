@@ -21,7 +21,7 @@ local HELD_MAX = 20      -- held own edits, oldest out (f5439)
 local polling = false
 local listener          -- OnHunterMerged's one listener
 local targetListener    -- OnTargetMerged's one listener
-local memberListeners = {} -- OnMemberMerged's listeners, in order (Spot's sightings, Mark's waiting ping; issue 44 s6)
+local memberListeners = {} -- OnMemberMerged's listeners, in order (Spot's sightings, Mark's Waiting refresh)
 
 local function Records() return ns.RulesRecords end
 local function comm() return type(GuildSync) == "table" and GuildSync.Comm or nil end
@@ -191,6 +191,33 @@ local function unpackMsg(logical)
   return nil
 end
 
+-- ---------- the officer log line (API 12 describe, issue #148) ----------
+-- The hub taps a record after the merge, so only the new record is seen: an add or a decision is named when its own
+-- time is the record's rev (within FRESH seconds; a rev is minted from the write time); any other write of a target
+-- (a why edit, a level update, a struck kill's target, a link) reads "Changed a target". The hub cuts the line.
+
+local FRESH = 60
+local SAID = { removed = "Removed a target: ", rejected = "Rejected a mark: " }
+
+local function fresh(at, rev)
+  at, rev = tonumber(at), tonumber(rev)
+  return at ~= nil and rev ~= nil and math.abs(rev - at) <= FRESH
+end
+
+-- One line for an accepted kos or kos_h record; nil (the hub's default line) for a body that does not parse.
+local function describe(kind, key, msg)
+  if kind == "c" then return "Changed the kill grain" end
+  if kind == "h" then return "Struck a kill" end
+  local rec = type(msg) == "table" and Records().Parse("t", key, msg.body or "", math.huge) or nil
+  if not rec then return nil end
+  local said
+  if rec.decidedBy and fresh(rec.decidedAt, msg.rev) then
+    said = SAID[rec.status] or (rec.decidedBy ~= rec.markedBy and "Approved a mark: " or nil)
+  end
+  if not said and rec.status == "open" and fresh(rec.markedAt, msg.rev) then said = "Added a target: " end
+  return (said or "Changed a target: ") .. tostring(rec.name)
+end
+
 -- ---------- one store per domain ----------
 
 local function newStore(id)
@@ -227,6 +254,9 @@ local function newStore(id)
     return nil
   end
   function store.keys() return keys() end
+  if RULE[id] == "officer" then
+    function store.describe(key, msg) return describe(kind(key), key, msg) end
+  end
   function store.content(key)
     local r = recs(id)
     local e = r and r[key]
@@ -386,10 +416,20 @@ end
 
 local function now() return ns.Core and ns.Core.Now() or 0 end
 
+-- Store.CanWriteOfficer() -> true | false, why: "roster" | "partial" | "guild" | "demo" | "officer". On an API 12 hub
+-- the roster, partial and officer reasons are GuildSync.Comm.OfficerCheck's (issue #148; List.RefusalLine shows its
+-- sentence); "demo" stays local.
 function Store.CanWriteOfficer()
+  local c = comm()
+  local check = c and c.OfficerCheck
+  local officer, why
+  if check then
+    officer, why = check()
+    if not officer and why ~= "officer" then return false, why end
+  end
   if not Store.Ready() then return false, "roster" end
   if M and (M.Demo()) then return false, "demo" end
-  local c = comm()
+  if check then return officer == true, why end
   if not (c and c.IsOfficer(myKey())) then return false, "officer" end
   return true
 end

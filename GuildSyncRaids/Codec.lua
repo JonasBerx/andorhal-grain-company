@@ -200,8 +200,12 @@ local function head(body)
   return split(string.match(body, "^[^;]*"), ",")
 end
 
-function Codec.Cancel(body, gen, at)
-  return "X," .. cell(gen) .. "," .. cell(at) .. ",1," .. (head(body)[5] or "")
+-- The X keeps the source's end cell; ends (a roster's X, plan D2) fills it only when that cell is empty. With ends nil
+-- the bytes are the paste's three-argument call.
+function Codec.Cancel(body, gen, at, ends)
+  local finish = head(body)[5] or ""
+  if finish == "" then finish = cell(ends) end
+  return "X," .. cell(gen) .. "," .. cell(at) .. ",1," .. finish
 end
 
 -- A cell above CEIL (2100-01-01) is refused: date() answers nil past year 3000, and 400 digits is inf (f1490).

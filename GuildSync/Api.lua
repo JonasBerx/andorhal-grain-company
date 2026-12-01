@@ -1,4 +1,4 @@
--- GuildSync's public API (API 11 adds M.Kit.Menu, the hub's own menu; API 10 adds M.Kit.Tokens, M.Kit.Motion and M.Kit.Button; API 9 adds the purse field, M.Purse, M.Spend, M.Credit and M.Toast; API 8 the search and facts
+-- GuildSync's public API (API 12 adds the officer field, Comm.OfficerCheck and Comm.LastHeard; API 11 adds M.Kit.Menu, the hub's own menu; API 10 adds M.Kit.Tokens, M.Kit.Motion and M.Kit.Button; API 9 adds the purse field, M.Purse, M.Spend, M.Credit and M.Toast; API 8 the search and facts
 -- fields, M.Fact, M.FactsChanged and the "facts" hub event; API 7 the member field, M.RefreshMember, Comm.Person,
 -- M.MyCharacters and M.SetLinks; API 6 the kit art; API 5 the pull store, bulk, limit and the menu and book-row kit
 -- pieces; API 4 the officers audience; API 3 M.Kit; API 2 the demo field, M.Demo and the "demo" hub event): the one
@@ -17,7 +17,8 @@ local ADDON, ns = ...
 
 -- Named expectation edit (run r-20261116-epic-18-p0-p1-kit-gallery-and-api-10-tok): API 10 (Kit Tokens, Motion, Button)
 -- Named expectation edit (run r-20261118-epic-18-p3a-kit-menu-at-api-11-our-menus): API 11 (M.Kit.Menu)
-local API, MIN_API = 11, 1
+-- Named expectation edit (issue #142): API 12 (the officer plumbing)
+local API, MIN_API = 12, 1
 local MAX_NEEDS = 99 -- a needs above this is a mistake, not a future API (math.huge passes the whole-number check)
 local MAX_ID, MAX_TITLE, MAX_NAMES = 12, 32, 5
 -- /gsync words a module id may not take (Core.lua's slash command)
@@ -593,6 +594,7 @@ local function readFact(id, name, key)
   if not ok then return nil end
   return plainFact(v)
 end
+ns.Fact = readFact -- the hub's own reads (the Overview's profession skill, ticket 158); not on the global
 
 local function newHandle(rec, calls, needs)
   local id, title = rec.id, rec.name
@@ -816,7 +818,7 @@ local function shownVersion(id, version)
   return version
 end
 
--- mod = { id, title, version, needs, page, slash, selftest, status, scan, events, onEvent, onLogin, apis }.
+-- mod = { id, title, version, needs, page, slash, selftest, status, scan, events, onEvent, onLogin, apis, officer }.
 -- Returns the handle M, or nil after exactly one chat line.
 function api.RegisterModule(mod)
   if type(mod) ~= "table" then refuse("RegisterModule takes a table") return nil end
@@ -917,6 +919,16 @@ function api.RegisterModule(mod)
   -- API 9: openTo(key), read once; M.OpenModule runs it after the page is shown (needs 1-8 ignore it).
   local openTo = needs >= 9 and mod.openTo or nil
   if openTo ~= nil and type(openTo) ~= "function" then refuse(title .. ": openTo is not a function") return nil end
+  -- API 12: officer = { needs() -> count | nil, line, open; roles() -> { { label, yes, why } } }, read once, its two
+  -- fields raw (needs 1-11 ignore it). Officer.lua calls them, each under pcall.
+  local officer = needs >= 12 and mod.officer or nil
+  if officer ~= nil then
+    if type(officer) ~= "table" then refuse(title .. ": officer is not a table") return nil end
+    local n, r = rawget(officer, "needs"), rawget(officer, "roles")
+    if n ~= nil and type(n) ~= "function" then refuse(title .. ": officer.needs is not a function") return nil end
+    if r ~= nil and type(r) ~= "function" then refuse(title .. ": officer.roles is not a function") return nil end
+    officer = { needs = n, roles = r }
+  end
 
   local events = stringList(mod.events)
   if not events then refuse(title .. ": events is not a list of event names") return nil end
@@ -938,7 +950,7 @@ function api.RegisterModule(mod)
 
   local rec = { name = title, id = id, status = escapedStatus(mod.status), scan = mod.scan, slash = mod.slash, events = events,
     onEvent = mod.onEvent, onLogin = mod.onLogin, demo = demo, missingEvents = {},
-    facts = facts, factsEarly = facts ~= nil and not ns.LoggedIn(), search = search, openTo = openTo }
+    facts = facts, factsEarly = facts ~= nil and not ns.LoggedIn(), search = search, openTo = openTo, officer = officer }
   if mod.selftest or apis or #events > 0 then
     rec.selftest = wrapSelftest(rec, mod.selftest, required, optional)
   end
@@ -1002,6 +1014,10 @@ function comm.Member(name)
 end
 function comm.IsOfficer(name) return ns.Comm.IsOfficer(name) and true or false end
 function comm.Key(name) return ns.Comm.Wire.Key(name) end
+-- API 12: true, or nil, why ("roster" | "partial" | "officer"), one sentence. This character only; fails closed.
+function comm.OfficerCheck() return ns.Officer.Check() end
+-- API 12: { rev, heardThisSession } for a domain: its newest record rev, and whether an officer's record arrived.
+function comm.LastHeard(domainId) return ns.Officer.LastHeard(domainId) end
 -- API 7 (R9): the person nameOrKey belongs to, by d835 after the roster filter; a deep copy, or nil.
 function comm.Person(nameOrKey) return personOf(nameOrKey) end
 function comm.MyKey()

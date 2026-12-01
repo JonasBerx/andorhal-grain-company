@@ -230,16 +230,6 @@ end
 function Host.MyGuid() return str((call("UnitGUID", "player"))) end
 function Host.MyLevel() return num((call("UnitLevel", "player"))) end
 
--- An officer is whoever the hub counts as one: GuildSync.Comm.IsOfficer(GuildSync.Comm.MyKey()) (API.md, D240).
--- False with no hub, no Comm, no IsOfficer or MyKey, or no key yet.
-function Host.IsOfficer()
-  local comm = resolve("GuildSync.Comm")
-  if type(comm) ~= "table" or type(comm.IsOfficer) ~= "function" or type(comm.MyKey) ~= "function" then return false end
-  local key = comm.MyKey()
-  if key == nil then return false end
-  return comm.IsOfficer(key) == true
-end
-
 -- The own Expeditions counts from its facts under the hub's own key: { quests, deadly }, or nil with no hub handle, in
 -- the demo (Expeditions then answers from demo state), with no key, or when either answer is not a number.
 -- ns.AnnalsModule is looked up here because this file loads first.

@@ -879,9 +879,14 @@ function View.IsGameIcon(path)
   return type(path) == "string" and string.sub(path, 1, #ICONS) == ICONS
 end
 
+View.SKILL_UNKNOWN = "skill unknown"
+
 -- One row per profession in the recorded roster: { name, id, icon, count, maxed, bar, barText, who }, the best
 -- covered first. bar = members at max skill, up to PROF_TARGET; who = { "Anya 300", ... }, highest skill first.
-function View.ProfessionsCovered(rows)
+-- A member's skill is skillOf(name, id) when that answers a number, else the roster rank when above 1 (some clients
+-- give 1 for every member, ticket 158), else unknown: counted, never maxed, no number. With no known skill in a
+-- profession, barText is SKILL_UNKNOWN.
+function View.ProfessionsCovered(rows, skillOf)
   local by, list = {}, {}
   for _, r in ipairs(rows or {}) do
     for _, p in ipairs({ r.prof1 or false, r.prof2 or false }) do
@@ -889,11 +894,13 @@ function View.ProfessionsCovered(rows)
       if name then
         local e = by[name]
         if not e then
-          e = { name = name, id = type(p.id) == "number" and p.id or nil, count = 0, maxed = 0, members = {} }
+          e = { name = name, id = type(p.id) == "number" and p.id or nil, count = 0, maxed = 0, known = 0, members = {} }
           by[name] = e
           table.insert(list, e)
         end
-        local rank = type(p.rank) == "number" and p.rank or nil
+        local rank = skillOf and e.id and skillOf(r.name, e.id)
+        if type(rank) ~= "number" then rank = type(p.rank) == "number" and p.rank > 1 and p.rank or nil end
+        if rank then e.known = e.known + 1 end
         e.count = e.count + 1
         if rank and rank >= View.PROF_MAX_SKILL then e.maxed = e.maxed + 1 end
         table.insert(e.members, { name = r.name, rank = rank or -1 })
@@ -910,7 +917,8 @@ function View.ProfessionsCovered(rows)
     e.members = nil
     e.icon = View.ProfessionIcon(e.id, e.name)
     e.bar = math.min(e.maxed, View.PROF_TARGET)
-    e.barText = e.maxed .. "/" .. View.PROF_TARGET .. " at " .. View.PROF_MAX_SKILL
+    e.barText = e.known == 0 and View.SKILL_UNKNOWN or (e.maxed .. "/" .. View.PROF_TARGET .. " at " .. View.PROF_MAX_SKILL)
+    e.known = nil
   end
   table.sort(list, function(a, b)
     if a.maxed ~= b.maxed then return a.maxed > b.maxed end
@@ -1592,6 +1600,106 @@ function View.SearchList(groups, expanded, query)
         icon = r.icon, class = r.class, group = g.key, row = r }
     end
     if n < #rows then out[#out + 1] = { kind = "more", text = "Show all " .. tostring(g.total or #rows), group = g.key } end
+  end
+  return out
+end
+
+-- ---------- the officer surfaces (issue #143) ----------
+
+-- The Officers page: its own entry, not in View.PAGES (a sidebar row after Roster, shown to officers only).
+View.OFFICERS_PAGE = { key = "officers", label = "Officers", icon = "Interface\\Icons\\INV_Misc_Note_02" }
+View.OFFICERS_EMPTY = "No officer tools yet. Modules add their tabs here."
+
+-- The sidebar rows' y: View.SIDE without the Officers row; with it, the row after Roster and every row below one step down.
+function View.SideLayout(officer)
+  local S = View.SIDE
+  local step = officer and S.step or 0
+  return { overview = S.rows[1], roster = S.rows[2], officers = officer and S.rows[3] or nil,
+    char = S.rows[3] - step, modules = S.rows[4] - step, moduleY = S.moduleY - step }
+end
+
+-- The Needs you block (Overview, officers only): a header bar, then one row per module needs() at rowH; the guild log
+-- goes below it when it still fits.
+View.NEEDS = { title = "Needs you", headerH = 26, rowY = 30, rowH = 24, gap = 10, titleW = 140, countW = 70,
+  openW = 80, open = "Open" }
+View.NEEDS_UNKNOWN = "unknown"
+
+function View.NeedsCountText(count)
+  if type(count) ~= "number" then return View.NEEDS_UNKNOWN end
+  return tostring(count)
+end
+
+-- Shown when a row's count is unknown or above 0; hidden with no row or every count 0.
+function View.NeedsShown(rows)
+  for _, r in ipairs(type(rows) == "table" and rows or {}) do
+    if type(r.count) ~= "number" or r.count > 0 then return true end
+  end
+  return false
+end
+
+-- "Needs you: 2 marks to approve (Kill on Sight), 1 request (Bank)." for the rows above 0, or nil.
+function View.NeedsLoginLine(rows)
+  local parts = {}
+  for _, r in ipairs(type(rows) == "table" and rows or {}) do
+    if type(r.count) == "number" and r.count > 0 then
+      parts[#parts + 1] = (str(r.line) or tostring(r.count)) .. " (" .. tostring(r.title) .. ")"
+    end
+  end
+  if #parts == 0 then return nil end
+  return "Needs you: " .. table.concat(parts, ", ") .. "."
+end
+
+-- What this character may do (This character page): a header bar, then rows at rowH in a scroll area; hidden whole
+-- when fewer than minRows fit above the buttons.
+View.MAYDO = { title = "What this character may do", headerH = 26, gap = 4, rowH = 20, labelW = 200, minRows = 2 }
+View.MAYDO_LINES = {
+  officerYes = "Your rank is an officer rank.",
+  noGuild = "Not in a guild.",
+  yes = "Your rank has this right.",
+  no = "Your rank does not have this right.",
+  leaderYes = "You lead the guild.",
+  leaderNo = "Someone else leads the guild.",
+  viewYes = "The roster shows officer notes to you.",
+  viewNo = "The roster does not show you officer notes.",
+  noRoles = "This module could not say.",
+  unread = "The game did not say what your rank may do.",
+}
+local GAME_RIGHTS = { { "promote", "Promote" }, { "demote", "Demote" }, { "remove", "Remove from guild" },
+  { "editPublic", "Edit public notes" }, { "editOfficer", "Edit officer notes" } }
+
+-- s = { officer (Officer.Check), why (its text), perms (Compat.GuildPermissions or Demo.PERMS), guild (the roster),
+-- roles (Officer.Roles) } -> { { label, yes (true | false | nil unknown), why } }: Sync officer, the seven game
+-- rights, then one row per module role ("<module>: <role>").
+function View.MayDoRows(s)
+  s = type(s) == "table" and s or {}
+  local L = View.MAYDO_LINES
+  local out = { { label = "Sync officer", yes = s.officer == true,
+    why = s.officer == true and L.officerYes or (str(s.why) or L.noGuild) } }
+  local perms = type(s.perms) == "table" and s.perms or nil
+  local function right(label, yes, whyYes, whyNo)
+    if not perms then out[#out + 1] = { label = label, yes = false, why = L.noGuild } return end
+    out[#out + 1] = { label = label, yes = yes == true, why = yes == true and whyYes or whyNo }
+  end
+  -- the rank's flags unread (Compat.GuildPermissions' flagsRead false): a right it did not give is unknown, not no
+  local unread = perms ~= nil and perms.flagsRead == false and perms.leader ~= true
+  for _, g in ipairs(GAME_RIGHTS) do
+    if unread and perms[g[1]] ~= true then
+      out[#out + 1] = { label = g[2], yes = nil, why = L.unread }
+    else
+      right(g[2], perms and perms[g[1]], L.yes, L.no)
+    end
+  end
+  right("View officer notes", type(s.guild) == "table" and s.guild.canSeeOfficerNotes, L.viewYes, L.viewNo)
+  right("Guild leader", perms and perms.leader, L.leaderYes, L.leaderNo)
+  for _, m in ipairs(type(s.roles) == "table" and s.roles or {}) do
+    if type(m.roles) ~= "table" then
+      out[#out + 1] = { label = tostring(m.title), yes = nil, why = L.noRoles }
+    else
+      for _, r in ipairs(m.roles) do
+        out[#out + 1] = { label = tostring(m.title) .. ": " .. tostring(r.label or "?"), yes = r.yes == true,
+          why = r.why or "" }
+      end
+    end
   end
   return out
 end

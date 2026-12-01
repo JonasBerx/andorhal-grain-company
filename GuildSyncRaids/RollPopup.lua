@@ -1,14 +1,31 @@
 local _, ns = ...
 if not ns.M then return end
--- RollPopup.lua: the raider's side of the loot master's roll session: the roll popup (an O) and the told award (a W).
+-- RollPopup.lua: the raider's side of the loot master's roll session: the roll popup (an O), the told award (a W) and
+-- the reserve list (an L).
 -- Exports:
---   ns.SessionCounts() -> a copy of { O = { [why] = n }, W = { [why] = n } } (what each reader dropped or kept)
+--   ns.SessionCounts() -> a copy of { O = { [why] = n }, W = { [why] = n }, L = { [why] = n } } (what each reader
+--     dropped or kept)
 --   ns.RollPopupFrame() -> the popup frame, or nil
--- Sets at load the handles of SessionWire's O and W entries: ns.RaidsR.O.handle(msg, from) and
--- ns.RaidsR.W.handle(msg, from); never a new entry and never a pack, so this file sends nothing on any comm domain.
--- Saved key written: GuildSyncRaidsDB.session.popup = { x, y } (on drag stop).
+--   ns.YouReserves(ev) -> "Reserved: <item names, ', '>" for the player's own rows (ns.MyKey()) of the raid's kept L, or
+--     nil (demo, no list, none of mine); it reads ns.DB().nights directly, never ns.Night, so a read makes no night
+--   ns.CouncilViewFrame() -> the council member's view frame, or nil before its first use
+--   ns.ReserveSlash() -> nothing; says through ns.Say one of "Raids: no raid tonight.", "Raids: no reserve list for
+--     tonight yet." (also in demo), "Raids: you have no reserve tonight." or "Raids: " .. ns.YouReserves(ev), for the
+--     first event of ns.View() that ns.Tonight calls tonight; it reads ns.DB().nights only
+-- Sets at load the handles of SessionWire's O, W and L entries: ns.RaidsR.O.handle(msg, from),
+-- ns.RaidsR.W.handle(msg, from) and ns.RaidsR.L.handle(msg, from); never a new entry and never a pack, so this file
+-- sends nothing on any comm domain.
+-- Saved keys written: GuildSyncRaidsDB.session.popup = { x, y } (on drag stop); ns.Night(<event>).reserves =
+-- { by, at, rows } (a kept L).
 --
--- Both readers first: demo -> "demo"; not in a raid -> "group"; the sender not exactly leading my raid
+-- The L reader: not a table, no string event or no number at -> "bad"; demo -> "demo"; not in a raid -> "group"; the sender not exactly leading my raid -> "sender"; no event
+-- in ns.View().events with that id -> "raid"; at more than 300 s ahead -> "far"; this player leads now (ns.Leads("player"),
+-- a throw counts as no), the saved list's by is my own key and the sender is someone else -> "mine" (my list is kept;
+-- once per sender this login ns.Say "Raids: <sender's name> sent a reserve list for this raid. Yours is kept."); the saved list's at (read from
+-- ns.DB().nights, never ns.Night) at or after this at -> "old"; else the whole list is replaced through ns.Night,
+-- "kept" (ns.Night answering no table -> "night"). No check before the write makes a night.
+--
+-- The O and W readers first: demo -> "demo"; not in a raid -> "group"; the sender not exactly leading my raid
 -- (ns.LeadsMyRaid, a throw counts as no) -> "sender".
 -- The O reader then: closes at or before now -> "late"; closes more than 300 s
 -- ahead -> "far"; not newer than the last O kept for its by (session, then n, then closes) -> "old"; a (by, session,
@@ -19,12 +36,19 @@ if not ns.M then return end
 -- checked again, then the held O opens while still in time, else it counts "late". The player's own Pass, Close and
 -- drag, and the close at the closing time (M.After), act at once, also in a fight: the popup is not a protected frame.
 --
--- The popup names the item and "Run by <by>" (names: the raid roster's display name for a key, else the key, escaped).
--- Per kind: R the roll buttons for the O's ranges (100 Main spec, 99 Off spec, 98 Disenchant) and Pass; S the same
--- when my key is among the reservers, else "Reserved: <names>" and Close; C and N one line and Close. Close marks the
--- (by, session, n) passed, as Pass does. The one
--- roll seam is rollFor: a roll button's click asks the game for the roll through M.Compat.Try, and when that did not
--- run it opens the chat box with "/roll <hi>". After a click the roll buttons are grey for that (by, session, n) and
+-- The popup (300 x 146) names the item in its quality colour (C_Item.GetItemQualityColor, else LootView's map, else
+-- ns.WHITE), the time left "m:ss" at the top right (a 1 s tick while shown; in a fight it holds a redraw instead) and
+-- "Run by <by>" (names: the raid roster's display name for a key, else the key, escaped), with " · on your wish list
+-- (main spec)" / " (off spec)" when ns.WishMine() (pcall; a throw counts as none) holds the item at spec m / o.
+-- Per kind: R the roll buttons for the O's ranges ("100 Main spec", "99 Off spec", "98 Disenchant"), the line "Your
+-- roll goes in chat as a normal /roll." until a click, and Pass; S the same when my key is among the reservers, else
+-- "Reserved: <names>" and Close; C and N one line and Close. A kind C whose
+-- council list holds my key opens the council member's view instead (read only: the item, "Run by <by>", the time left,
+-- up to 10 one-line rows of RR.CouncilRows over ns.Wants cut to the raid, built on open and on a told W while the 1 s
+-- tick sets only the time line, the told line, Close); it stays past closes ("Time is
+-- up.") until Close or a newer O, and its told line is a W of the same by, item and suffix with at from its opening on.
+-- Close marks the (by, session, n) passed, as Pass does. The one roll seam is rollFor: a roll button's click asks the
+-- game for the roll through M.Compat.Try, and when that did not run it opens the chat box with "/roll <hi>". After a click the roll buttons are grey for that (by, session, n) and
 -- "In chat" opens the chat box with the same line again. Nothing rolls from a timer, a message or a fight's end.
 -- Popup state is memory only, apart from the saved place.
 --
@@ -32,8 +56,11 @@ if not ns.M then return end
 -- this sender handed to the store in the last 60 s -> "rate"; no subject or version (SessionWire.Subject) ->
 -- "subject"; a version not higher than the last seen for that subject -> "old"; a new subject while the sender's set
 -- holds 150 this login, or once 200 new subjects of all senders were acted on this login (TOTAL) -> "cap" (a
--- correction to a known subject is free). Only a W handed to the store adds its time
--- and its subject; at most 40 senders are kept, the oldest dropped with its state. The record is built field by field
+-- correction to a known subject is free). Every W handed to the store adds its time (the rate counts a refused one
+-- too); its subject and version are remembered, and a new subject is spent against the caps, only once
+-- ns.Loot.Record answered an id. So a W the store refused leaves its subject unknown: the same W again is not dropped
+-- "old" but goes to the store (and the rate) again, and a later W on that subject is a new subject under the caps.
+-- At most 40 senders are kept, the oldest dropped with its state. The record is built field by field
 -- (item, suffix, who, how, roll, why when not empty, at, ref = the subject, src = "told", from = the sender's roster
 -- name or key): src, by, id and from are never read from the message, and the store cleans who and why. One
 -- ns.Loot.Record: nil -> "refused <why>", "kept" ->
@@ -44,20 +71,22 @@ local M = ns.M
 local K = M.Kit
 local C, T = K.Tokens.colour, K.Tokens.text -- a text role is read in a function only (made on the first read)
 local call = M.Compat.call
-local WIDTH, HEIGHT, PAD, BW = 260, 146, 10, 76
+local WIDTH, HEIGHT, PAD, BW, SW = 300, 146, 10, 89, 70 -- BW: three range buttons across; SW: In chat, Pass, Close
 local AHEAD = 300 -- an O may close at most this many seconds ahead
 local SENDERS = 40 -- senders kept by the readers
 local COUNCIL_LINE = "Council item: the council decides."
 local NAMED_LINE = "Named item: the loot master assigns it."
-local RANGES = { { 100, "Main spec" }, { 99, "Off spec" }, { 98, "Disenchant" } }
+local ROLL_LINE = "Your roll goes in chat as a normal /roll."
+local RANGES = { { 100, "100 Main spec" }, { 99, "99 Off spec" }, { 98, "98 Disenchant" } }
+local SPEC_TEXT = { m = "main spec", o = "off spec" } -- the wish suffix and the council view's rows
 
 -- ---------- counts and shared reads ----------
 
-local counts = { O = {}, W = {} }
+local counts = { O = {}, W = {}, L = {} }
 local function count(kind, why) counts[kind][why] = (counts[kind][why] or 0) + 1 end
 
 function ns.SessionCounts()
-  local out = { O = {}, W = {} }
+  local out = { O = {}, W = {}, L = {} }
   for kind, t in pairs(counts) do
     for why, n in pairs(t) do out[kind][why] = n end
   end
@@ -97,7 +126,8 @@ end
 -- ---------- the popup ----------
 
 local f -- the popup
-local current -- { msg, key, told } while shown
+local cv, drawView, viewTime -- the council member's view (built at first use), its draw and its time line (below build)
+local current -- { msg, key, told, council, since } while shown
 local held -- { msg, key }: the O held back in a fight
 local redrawHeld = false
 local clicked, passed = {}, {} -- [key] = the range clicked; [key] = true
@@ -131,11 +161,47 @@ local function rosterNames()
   return names
 end
 
+-- The item name's colour (LootView's rule, own copy): what C_Item.GetItemQualityColor answers when that is three
+-- numbers, else 0 Poor grey, 2 Uncommon green, 3 and up gold, anything else ns.WHITE.
+local function itemColour(fs, q)
+  if type(q) == "number" then
+    local r, g, b = call("C_Item.GetItemQualityColor", q)
+    if type(r) == "number" and type(g) == "number" and type(b) == "number" then
+      fs:SetTextColor(r, g, b)
+      return
+    end
+  end
+  local col = q == 0 and C.grey or q == 2 and C.green or (type(q) == "number" and q >= 3) and C.gold or ns.WHITE
+  fs:SetTextColor(col[1], col[2], col[3])
+end
+
+-- " · on your wish list (main spec)" / " (off spec)" when ns.WishMine() holds this item at spec m / o, else "" (a
+-- missing WishMine, a throw or another shape counts as none).
+local function wishSuffix(item)
+  if type(ns.WishMine) ~= "function" then return "" end
+  local good, list = pcall(ns.WishMine)
+  local items = good and type(list) == "table" and list.items
+  for _, w in ipairs(type(items) == "table" and items or {}) do
+    if type(w) == "table" and w.id == item and SPEC_TEXT[w.spec] then
+      return " \194\183 on your wish list (" .. SPEC_TEXT[w.spec] .. ")"
+    end
+  end
+  return ""
+end
+
+local function popupTime(o)
+  local left = math.max(0, o.closes - now())
+  f.time:SetText(string.format("%d:%02d", math.floor(left / 60), left % 60))
+end
+
 local function draw(cur)
+  if cur.council then return drawView(cur) end
   local o = cur.msg
   local info = ns.Items.Info(o.item)
   local name = type(info) == "table" and type(info.name) == "string" and info.name or ("item #" .. tostring(o.item))
   local names = rosterNames()
+  itemColour(f.item, type(info) == "table" and info.quality or nil)
+  popupTime(o)
   local canRoll, notice = false, ""
   if o.kind == "R" then
     canRoll = true
@@ -153,7 +219,7 @@ local function draw(cur)
     notice = NAMED_LINE
   end
   f.item:SetText(esc(name))
-  f.by:SetText("Run by " .. esc(names[o.by] or o.by))
+  f.by:SetText("Run by " .. esc(names[o.by] or o.by) .. wishSuffix(o.item))
   f.notice:SetText(notice)
   f.told:SetText(cur.told or "")
   local done = clicked[cur.key]
@@ -169,6 +235,7 @@ local function draw(cur)
     f.close:Show()
   end
   if canRoll and done then f.chat:Show() else f.chat:Hide() end
+  if canRoll and not done then f.rollLine:Show() else f.rollLine:Hide() end
 end
 
 -- The saved place (finite numbers only), else the default; read on each open from hidden.
@@ -186,17 +253,7 @@ end
 local function hide()
   current, redrawHeld = nil, false
   f:Hide()
-end
-
-local function open(msg, key)
-  local cur = { msg = msg, key = key }
-  draw(cur)
-  current = cur
-  if not f:IsShown() then place() end
-  f:Show()
-  M.After(math.max(msg.closes - now(), 0), function()
-    if current == cur then hide() end
-  end)
+  if cv then cv:Hide() end
 end
 
 -- Redraws the shown popup, or holds the redraw until the fight ends.
@@ -204,13 +261,46 @@ local function redrawSoon()
   if fighting() then redrawHeld = true else draw(current) end
 end
 
+-- since: when onOpen kept the O (the council view's told line takes W's from then on).
+local function open(msg, key, since)
+  local cur = { msg = msg, key = key, since = since }
+  if msg.kind == "C" and mine(msg.council) then cur.council = true end
+  draw(cur)
+  current = cur
+  if cur.council then
+    f:Hide()
+    cv:Show()
+    local function tick() -- the time left, redrawn each second while shown with time left
+      if current ~= cur or not cv:IsShown() or msg.closes <= now() then return end
+      if fighting() then redrawHeld = true else viewTime(msg) end -- the time line only; the rows stay as built
+      M.After(1, safe(tick))
+    end
+    M.After(1, safe(tick))
+  else
+    if cv then cv:Hide() end
+    if not f:IsShown() then place() end
+    f:Show()
+    local function tick() -- the countdown, redrawn each second while shown with time left
+      if current ~= cur or not f:IsShown() or msg.closes <= now() then return end
+      if fighting() then redrawHeld = true else popupTime(msg) end
+      M.After(1, safe(tick))
+    end
+    M.After(1, safe(tick))
+  end
+  M.After(math.max(msg.closes - now(), 0), function()
+    if current == cur then
+      if cur.council then redrawSoon() else hide() end
+    end
+  end)
+end
+
 -- The combat gate for the module's own changes: an O to show.
-local function want(msg, key)
+local function want(msg, key, since)
   if fighting() then
-    held = { msg = msg, key = key }
+    held = { msg = msg, key = key, since = since }
     return
   end
-  open(msg, key)
+  open(msg, key, since)
 end
 
 local function afterFight()
@@ -219,7 +309,7 @@ local function afterFight()
   held = nil
   if h then
     redrawHeld = false
-    if h.msg.closes > now() then open(h.msg, h.key) else count("O", "late") end
+    if h.msg.closes > now() then open(h.msg, h.key, h.since) else count("O", "late") end
   elseif redrawHeld then
     redrawHeld = false
     if current then draw(current) end
@@ -265,23 +355,33 @@ local function onDragStop(self)
   end
 end
 
+-- One movable window (the roll popup and the council member's window): clamped, a left-button drag, onStop on release.
+-- The kit has no drag piece at API 11, so both windows share this one helper (the guard test counts one per file).
+local function movable(w, onStop)
+  w:SetClampedToScreen(true)
+  w:EnableMouse(true)
+  w:SetMovable(true)
+  w:RegisterForDrag("LeftButton")
+  w:SetScript("OnDragStart", safe(function(self) self:StartMoving() end))
+  w:SetScript("OnDragStop", safe(onStop))
+end
+
 local function build()
   f = CreateFrame("Frame", nil, UIParent)
   f:Hide()
   f:SetSize(WIDTH, HEIGHT)
   f:SetFrameStrata("MEDIUM")
-  f:SetClampedToScreen(true)
-  f:EnableMouse(true)
-  f:SetMovable(true)
-  f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", safe(function(self) self:StartMoving() end))
-  f:SetScript("OnDragStop", safe(onDragStop))
+  movable(f, onDragStop)
   local bg = f:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
   bg:SetColorTexture(C.panel[1], C.panel[2], C.panel[3], C.panel[4])
   f.item = ns.Label(f, T.normal)
   f.item:SetPoint("TOPLEFT", PAD, -PAD)
-  f.item:SetWidth(WIDTH - 2 * PAD)
+  f.item:SetWidth(WIDTH - 2 * PAD - 44)
+  f.time = ns.Label(f, T.highlight)
+  f.time:SetPoint("TOPRIGHT", -PAD, -PAD)
+  f.time:SetWidth(34)
+  f.time:SetJustifyH("RIGHT")
   f.by = ns.Label(f, T.highlightSmall)
   f.by:SetPoint("TOPLEFT", PAD, -PAD - 20)
   f.by:SetWidth(WIDTH - 2 * PAD)
@@ -299,18 +399,166 @@ local function build()
     b:SetScript("OnClick", safe(onRoll))
     f.rolls[i] = b
   end
-  f.chat = K.Button(f, "In chat", BW)
+  f.rollLine = ns.Label(f, T.highlightSmall)
+  f.rollLine:SetPoint("BOTTOMLEFT", PAD, PAD + 4)
+  f.rollLine:SetWidth(WIDTH - 2 * PAD - SW - 6)
+  f.rollLine:SetText(ROLL_LINE)
+  f.chat = K.Button(f, "In chat", SW)
   f.chat:SetPoint("BOTTOMLEFT", PAD, PAD)
   f.chat:SetScript("OnClick", safe(onChat))
-  f.pass = K.Button(f, "Pass", BW)
+  f.pass = K.Button(f, "Pass", SW)
   f.pass:SetPoint("BOTTOMRIGHT", -PAD, PAD)
   f.pass:SetScript("OnClick", safe(onPass))
-  f.close = K.Button(f, "Close", BW)
+  f.close = K.Button(f, "Close", SW)
   f.close:SetPoint("BOTTOMRIGHT", -PAD, PAD)
   f.close:SetScript("OnClick", safe(onPass)) -- Close marks the item passed, as Pass does
 end
 
 function ns.RollPopupFrame() return f end
+
+-- ---------- the council member's view ----------
+
+local CV_WIDTH, CV_HEIGHT, CV_ROWS = 440, 330, 10
+
+local function itemName(id)
+  local info = ns.Items.Info(id)
+  return type(info) == "table" and type(info.name) == "string" and info.name or ("item #" .. tostring(id))
+end
+
+-- The first event of ns.View().events that ns.Tonight calls tonight, or nil (date read at call time).
+local function tonightEvent()
+  local view = ns.View()
+  local t = now()
+  for _, ev in ipairs(type(view) == "table" and type(view.events) == "table" and view.events or {}) do
+    if type(ev) == "table" and ns.Tonight(ev, t, date) then return ev end
+  end
+end
+
+-- The first pull's time of tonight's raid, or nil.
+local function firstPull()
+  local ev = tonightEvent()
+  local PR = ns.PullRules
+  if ev == nil or type(PR) ~= "table" or type(PR.ForRaid) ~= "function" or type(ns.PullList) ~= "function" then
+    return nil
+  end
+  local good, p = pcall(function() return PR.ForRaid(ns.PullList(), ev, ns.View().events)[1] end)
+  return good and type(p) == "table" and type(p.at) == "number" and p.at or nil
+end
+
+-- The view's rows: RR.CouncilRows over ns.Wants cut to the raid roster (names: key -> display name).
+local function viewRows(o, names)
+  local guild, last = {}, {}
+  local loot = ns.Loot
+  for k, name in pairs(names) do
+    local g = type(ns.Member) == "function" and ns.Member(name) or nil
+    if type(g) == "table" then guild[k] = { class = g.class } end
+    local l = type(loot) == "table" and type(loot.LastCouncil) == "function" and loot.LastCouncil(k) or nil
+    if type(l) == "table" then last[k] = l end
+  end
+  local wants = type(ns.Wants) == "function" and ns.Wants(o.item) or {}
+  return ns.RollRules.CouncilRows(wants, { raid = names, guild = guild, standing = {}, firstPull = firstPull(),
+    council = o.council, last = last })
+end
+
+local function rowText(r)
+  local parts = { esc(r.name) }
+  if r.class ~= "" then parts[#parts + 1] = esc(r.class) end
+  if r.position then parts[#parts + 1] = "#" .. r.position end
+  if SPEC_TEXT[r.spec] then parts[#parts + 1] = SPEC_TEXT[r.spec] end
+  if r.has then parts[#parts + 1] = "has it" end
+  if r.late then parts[#parts + 1] = "changed after the first pull" end
+  local item = r.last and type(r.last.item) == "number" and r.last.item or nil
+  parts[#parts + 1] = "last council item: " .. (item and esc(itemName(item)) or "never")
+    .. (item and r.last.src == "told" and " (told)" or "")
+  if r.sitsOut then parts[#parts + 1] = "sits out" end
+  if r.grey then parts[#parts + 1] = esc(r.grey) end
+  return table.concat(parts, ", ")
+end
+
+local function buildView()
+  cv = CreateFrame("Frame", nil, UIParent)
+  cv:Hide()
+  cv:SetSize(CV_WIDTH, CV_HEIGHT)
+  cv:SetFrameStrata("MEDIUM")
+  movable(cv, function(self) self:StopMovingOrSizing() end)
+  cv:SetPoint("TOP", 0, -160)
+  local bg = cv:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(C.panel[1], C.panel[2], C.panel[3], C.panel[4])
+  local w = CV_WIDTH - 2 * PAD
+  cv.item = ns.Label(cv, T.normal)
+  cv.item:SetPoint("TOPLEFT", PAD, -PAD)
+  cv.item:SetWidth(w)
+  cv.by = ns.Label(cv, T.highlightSmall)
+  cv.by:SetPoint("TOPLEFT", PAD, -PAD - 20)
+  cv.by:SetWidth(w)
+  cv.time = ns.Label(cv, T.highlightSmall)
+  cv.time:SetPoint("TOPLEFT", PAD, -PAD - 38)
+  cv.time:SetWidth(w)
+  cv.rows = {}
+  local above = cv.time
+  for i = 1, CV_ROWS do
+    local r = ns.Label(cv, T.highlightSmall)
+    r:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -4)
+    r:SetWidth(w)
+    r:SetHeight(14) -- one line per row, so ten rows never reach the told line
+    local wrap, lines = rawget(r, "SetWordWrap") or r.SetWordWrap, rawget(r, "SetMaxLines") or r.SetMaxLines
+    if type(wrap) == "function" then r:SetWordWrap(false) end
+    if type(lines) == "function" then r:SetMaxLines(1) end
+    cv.rows[i] = r
+    above = r
+  end
+  cv.more = ns.Label(cv, T.highlightSmall)
+  cv.more:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -4)
+  cv.more:SetWidth(w)
+  cv.told = ns.Label(cv, T.highlightSmall)
+  cv.told:SetPoint("BOTTOMLEFT", PAD, PAD + 30)
+  cv.told:SetWidth(w)
+  cv.close = K.Button(cv, "Close", BW)
+  cv.close:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+  cv.close:SetScript("OnClick", safe(onPass)) -- Close marks the item passed, as the popup's Close does
+end
+
+viewTime = function(o)
+  local left = o.closes - now()
+  if left > 0 then
+    cv.time:SetText(string.format("Council decides. Time left: %d:%02d", math.floor(left / 60), left % 60))
+  else
+    cv.time:SetText("Council decides. Time is up.")
+  end
+end
+
+drawView = function(cur)
+  if not cv then buildView() end
+  local o = cur.msg
+  local names = rosterNames()
+  cv.item:SetText(esc(itemName(o.item)))
+  cv.by:SetText("Run by " .. esc(names[o.by] or o.by))
+  viewTime(o)
+  cur.rows = cur.rows or viewRows(o, names) -- built on open and on a told W, never by the tick
+  local rows = cur.rows
+  for i, fs in ipairs(cv.rows) do
+    local r = rows[i]
+    if r then
+      fs:SetFontObject(r.grey and T.disable or T.highlightSmall)
+      fs:SetText(rowText(r))
+      fs:Show()
+    else
+      fs:SetText("")
+      fs:Hide()
+    end
+  end
+  if #rows == 0 then
+    cv.more:SetText("No wish list for this item in the raid.")
+  elseif #rows > CV_ROWS then
+    cv.more:SetText("and " .. (#rows - CV_ROWS) .. " more")
+  else
+    cv.more:SetText("")
+  end
+  cv.told:SetText(cur.told or "")
+end
+
+function ns.CouncilViewFrame() return cv end
 
 -- ---------- the O reader ----------
 
@@ -342,7 +590,7 @@ local function onOpen(msg, from)
   local key = keyOf(msg)
   if passed[key] then return count("O", "passed") end
   keepO(msg)
-  want(msg, key)
+  want(msg, key, t)
 end
 
 -- ---------- the W reader ----------
@@ -387,8 +635,16 @@ end
 
 local function showTold(msg, line)
   local cur = current
-  if not cur or cur.msg.by ~= msg.by or cur.msg.session ~= msg.session or cur.msg.n ~= msg.n then return end
+  if not cur or cur.msg.by ~= msg.by then return end
+  if cur.council then -- a W's (session, n) never pairs with the O's: by, item, suffix and a time from the opening on
+    if cur.msg.item ~= msg.item or cur.msg.suffix ~= msg.suffix or type(msg.at) ~= "number" or msg.at < cur.since then
+      return
+    end
+  elseif cur.msg.session ~= msg.session or cur.msg.n ~= msg.n then
+    return
+  end
   cur.told = line
+  cur.rows = nil -- a told W rebuilds the council view's rows once
   redrawSoon()
 end
 
@@ -408,11 +664,6 @@ local function onWon(msg, from)
   -- handed to the store: the time and the subject are kept only now
   s = wState(from)
   s.times[#s.times + 1] = t
-  if not last then
-    s.n = s.n + 1
-    wNew = wNew + 1
-  end
-  s.subjects[subject] = version
   -- the record, field by field: src, by, id and from are never read from the message. from is who gave the drop out:
   -- the sender's raid roster name, else its key, so the store folds my sighting of the loot master's pick-up in
   local rec = { item = msg.item, who = msg.who, how = msg.how, roll = msg.roll, at = msg.at, ref = subject,
@@ -421,10 +672,98 @@ local function onWon(msg, from)
   if type(msg.why) == "string" and msg.why ~= "" then rec.why = msg.why end
   local id, why = ns.Loot.Record(rec)
   if id == nil then return count("W", "refused " .. tostring(why)) end
+  s.subjects[subject] = version -- known only once the store took it
+  if not last then -- a new subject is spent only once the store took it
+    s.n = s.n + 1
+    wNew = wNew + 1
+  end
   if why == "kept" then count("W", "kept") end
   local line = gotLine(msg)
   ns.Say("Raids: " .. line)
   showTold(msg, line)
+end
+
+-- ---------- the L reader (a reserve list) and ns.YouReserves ----------
+
+-- The saved night for a raid id, read straight from the DB (never ns.Night, so a read makes no night), or nil.
+local function savedNight(id)
+  local all = ns.DB().nights
+  local n = type(all) == "table" and all[id] or nil
+  return type(n) == "table" and n or nil
+end
+
+-- true when this client holds an event whose id (as a string) is id.
+local function holds(id)
+  local view = ns.View()
+  for _, ev in ipairs(type(view) == "table" and type(view.events) == "table" and view.events or {}) do
+    if type(ev) == "table" and tostring(ev.id) == id then return true end
+  end
+  return false
+end
+
+local mineSaid = {} -- [sender] = true once its "Yours is kept." line was said this login
+
+local function onReserves(msg, from)
+  if type(msg) ~= "table" or type(msg.event) ~= "string" or type(msg.at) ~= "number" then return count("L", "bad") end
+  local no = refused(from)
+  if no then return count("L", no) end
+  if not holds(msg.event) then return count("L", "raid") end
+  if msg.at > now() + AHEAD then return count("L", "far") end
+  local n = savedNight(msg.event)
+  local res = n and n.reserves
+  local me = ns.MyKey()
+  if type(res) == "table" and type(me) == "string" and res.by == me and from ~= me then
+    local good, lead = pcall(ns.Leads, "player")
+    if good and lead == true then -- the loot master's own list is kept against another leader's L
+      if not mineSaid[from] then
+        mineSaid[from] = true
+        ns.Say("Raids: " .. esc(rosterNames()[from] or from) .. " sent a reserve list for this raid. Yours is kept.")
+      end
+      return count("L", "mine")
+    end
+  end
+  if type(res) == "table" and type(res.at) == "number" and res.at >= msg.at then return count("L", "old") end
+  local night = ns.Night(msg.event)
+  if type(night) ~= "table" then return count("L", "night") end
+  night.reserves = { by = msg.by, at = msg.at, rows = msg.rows }
+  count("L", "kept")
+end
+
+function ns.YouReserves(ev)
+  if M.Demo() or type(ev) ~= "table" or ev.id == nil then return nil end
+  local n = savedNight(tostring(ev.id))
+  local res = n and n.reserves
+  local me = ns.MyKey()
+  if type(res) ~= "table" or type(res.rows) ~= "table" or type(me) ~= "string" then return nil end
+  local out = {}
+  for _, r in ipairs(res.rows) do
+    if type(r) == "table" and r.key == me then
+      local info = ns.Items.Info(r.item)
+      out[#out + 1] = type(info) == "table" and type(info.name) == "string" and info.name or ("item #" .. tostring(r.item))
+    end
+  end
+  if #out == 0 then return nil end
+  return "Reserved: " .. table.concat(out, ", ")
+end
+
+function ns.ReserveSlash()
+  if M.Demo() then
+    ns.Say("Raids: no reserve list for tonight yet.")
+    return
+  end
+  local ev = tonightEvent()
+  if ev == nil or ev.id == nil then
+    ns.Say("Raids: no raid tonight.")
+    return
+  end
+  local n = savedNight(tostring(ev.id))
+  local res = n and n.reserves
+  if type(res) ~= "table" or type(res.rows) ~= "table" then
+    ns.Say("Raids: no reserve list for tonight yet.")
+    return
+  end
+  local line = ns.YouReserves(ev)
+  ns.Say("Raids: " .. (line or "you have no reserve tonight."))
 end
 
 -- ---------- wiring at load ----------
@@ -435,3 +774,4 @@ if type(ns.Items) == "table" and type(ns.Items.OnLoad) == "function" then ns.Ite
 local entries = type(ns.RaidsR) == "table" and ns.RaidsR or {}
 if type(entries.O) == "table" then entries.O.handle = onOpen end
 if type(entries.W) == "table" then entries.W.handle = onWon end
+if type(entries.L) == "table" then entries.L.handle = onReserves end

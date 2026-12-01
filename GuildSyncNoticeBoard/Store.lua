@@ -25,7 +25,6 @@ local session = { v = 2, board = {}, officers = {}, members = {}, gone = {} } --
 local db = session
 local rosterSeen = false   -- a rosterRead came this session
 local rosterPartial = true -- the last rosterRead was partial (f6: vote checks read this, not a Roster() copy)
-local officerHeard = false -- this session made an officer write
 -- R-own: my own board_m record this session (adopted from a peer, when, and whether I called Changed on it)
 local adopted, adoptedAt, wroteOwn = false, nil, false
 local rosterAt -- server time of the session's first rosterRead (the vote wait's cap counts from it)
@@ -216,12 +215,10 @@ M.On("rosterRead", function(partial)
   end
 end)
 
+-- The hub's check (API 12, issue #151): its sentence is the refusal, so every module refuses in the same words.
 local function officer()
-  local Comm = GuildSync.Comm
-  local _, partial, _, known = Comm.Roster()
-  if not known then return false, "The guild roster is not read yet." end
-  if partial then return false, "The guild roster is only partly read. Try again in a moment." end
-  if not Comm.IsOfficer(myKey()) then return false, "Only officers can do this." end
+  local ok, _, text = GuildSync.Comm.OfficerCheck()
+  if not ok then return false, text end
   return true
 end
 
@@ -303,7 +300,6 @@ end
 
 -- R-rev: the held table is written first; the engine then mints rev and hash through store.stamp.
 local function changed(key, t, domain)
-  officerHeard = true
   M.Sync.Changed(domain or "board", key, t)
 end
 
@@ -531,17 +527,13 @@ end
 
 -- ---------- status ----------
 
-function Store.OfficerHeardThisSession() return officerHeard end
-
--- The newest rev held (notices and polls; a record without a number rev is skipped), nil when none.
-function Store.LastOfficerUpdate()
-  local best
-  for _, list in ipairs({ Store.Notices(), Store.Polls() }) do
-    for _, rec in ipairs(list) do
-      if type(rec.rev) == "number" and (not best or rec.rev > best) then best = rec.rev end
-    end
-  end
-  return best
+-- The hub's last-heard (API 12, issue #151) over board and board_o: the newest rev of the two (nil when neither holds
+-- one), and whether an officer's record from another client arrived on either this session.
+function Store.LastHeard()
+  local b, o = GuildSync.Comm.LastHeard("board"), GuildSync.Comm.LastHeard("board_o")
+  local rev = b.rev
+  if o.rev and (not rev or o.rev > rev) then rev = o.rev end
+  return rev, b.heardThisSession or o.heardThisSession
 end
 
 -- Live notices someone else created after lastSeen. Counted by the key's post time, so an edit is not a new notice.
@@ -652,6 +644,23 @@ local function shared(store, tbl, keysAt)
   store.pack, store.parts, store.subject = Rules.PackMsg, parts, subject
 end
 
+-- The hub's officer-log line for a board or board_o record (API 12 describe, issue #151). A first mint's rev is its key
+-- time (CommSync mint: max(t, old + 1)), so a later rev on a notice is an edit; a poll closed before its first close
+-- time was closed early.
+local function describe(key, msg)
+  local kind = type(msg) == "table" and kindOf(key)
+  local rec = kind and Rules.DecodeRecord(kind, key, msg.body)
+  if not rec then return nil end
+  if kind == "notice" then
+    if rec.removed then return "Removed a notice" end
+    if (tonumber(msg.rev) or 0) > Rules.KeyTime(key) then return "Edited a notice" end
+    return "Posted a notice"
+  end
+  if rec.removed then return "Removed a poll" end
+  if rec.closeAt < rec.firstCloseAt then return "Closed a poll" end
+  return "Posted a poll"
+end
+
 -- The board store factory (R-officers): board over db.board, board_o over db.officers. Each store reads only its own
 -- table (db[tname] at call time: the saved table, the guild switch and the officers drop replace it).
 local function boardStore(domain, tname)
@@ -669,6 +678,7 @@ local function boardStore(domain, tname)
 
   shared(store, tbl, listKeys)
   function store.keys() return listKeys(now()) end
+  function store.describe(key, msg) return describe(key, msg) end
   -- Never own: an officer's copy of another officer's newer record must not be re-minted (as Raids).
   function store.isOwn() return false end
   function store.build(key, t)
@@ -710,7 +720,6 @@ local function boardStore(domain, tname)
       end
       tbl()[msg.key] = rec
       goneOf(domain)[msg.key] = nil
-      if GuildSync.Comm.IsOfficer(msg.by) then officerHeard = true end
       refreshSoon()
     end
     return true

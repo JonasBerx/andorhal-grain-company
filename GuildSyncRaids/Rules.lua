@@ -4,10 +4,12 @@ if not ns.M then return end
 -- Pure rules (plan "Newest wins, stale guard, snapshot", "Expiry, gone, compare"): the paste plan, the held data,
 -- compare, the view (with the rosters' lineups), status, age, weeks, selfcheck. Built on ns.Codec. No client calls;
 -- only string, table, math. A roster (g key, ROSTER-FORMAT.md) is never the held data and the paste never cancels it.
+-- Rosters (stage D): Rules.RosterDrop (the bound), Rules.RosterHead, Rules.RosterConflict, and the publish and delete
+-- plans Rules.PlanRoster and Rules.PlanDelete, which Store.lua's ns.PublishRoster and ns.DeleteRoster write.
 -- records = { [key] = { rev, hash, by, body } }; gone = { [key] = { at, rev } }; now = epoch seconds.
 
 local Codec = ns.Codec
-local Rules = { STALE = 3600, FUTURE = 300, MAX_SHARE = 90 }
+local Rules = { STALE = 3600, FUTURE = 300, MAX_SHARE = 90, MAX_ROSTERS = 12, MAX_ROSTER_OTHER = 18, X_DAYS = 90 }
 ns.Rules = Rules
 
 local DAY, TEAM_DAYS, MAX_TEAMS, WARN_AGE = 86400, 15, 6, 6 * 3600
@@ -113,10 +115,8 @@ function Rules.Plan(cal, records, now, by)
   end
   if next(put) == nil then return nil, "empty", {} end
 
-  -- Held-set cap: the put plus every kept live held key, X included. Roster records count toward it but not in xCount
-  -- or oldestExpiry, which are about cancelled raids.
+  -- Held-set cap: the put plus every kept live held calendar key, X included. Rosters have their own bound (plan D3).
   local total, xCount, oldest = count(put), 0, nil
-  local rosterRecords, rosters = 0, {}
   local function seeX(body)
     if not isX(body) then return end
     xCount = xCount + 1
@@ -125,18 +125,13 @@ function Rules.Plan(cal, records, now, by)
   end
   for _, body in pairs(put) do seeX(body) end
   for key, r in pairs(records) do
-    if not put[key] and Codec.ValidKey(key) and live(r, now) then
+    if not put[key] and not isRoster(key) and Codec.ValidKey(key) and live(r, now) then
       total = total + 1
-      if isRoster(key) then
-        rosterRecords = rosterRecords + 1
-        if not isX(r.body) then rosters[string.match(key, "^g%d+")] = true end
-      else
-        seeX(r.body)
-      end
+      seeX(r.body)
     end
   end
   if total > Rules.MAX_SHARE then
-    return nil, "records", { xCount = xCount, oldestExpiry = oldest, rosters = count(rosters), rosterRecords = rosterRecords }
+    return nil, "records", { xCount = xCount, oldestExpiry = oldest }
   end
 
   rb.records = count(put)
@@ -180,11 +175,12 @@ function Rules.Compare(records, gone, entries, now)
   return send, ask
 end
 
--- Parts of base key k: { [i] = decoded } for live, valid records.
-local function gather(records, now, letter)
+-- Parts of base key k: { [i] = decoded } for live, valid records, leaving out the keys in drop.
+local function gather(records, now, letter, drop)
   local groups = {}
   for key, r in pairs(records or {}) do
-    if string.sub(key, 1, 1) == letter and Codec.ValidKey(key) and live(r, now) and not isX(r.body) then
+    if string.sub(key, 1, 1) == letter and not (drop and drop[key]) and Codec.ValidKey(key) and live(r, now)
+      and not isX(r.body) then
       local base, suf = string.match(key, "^(%a%d+)([bcd]?)$")
       local d = Codec.Decode(r.body)
       if d then
@@ -197,13 +193,13 @@ local function gather(records, now, letter)
   return groups
 end
 
--- Items of the parts that carry part 1's gen, and whether all n parts are there.
-local function assemble(parts)
+-- Items of the parts that carry part 1's gen (and, with sameBy, part 1's author), and whether all n parts are there.
+local function assemble(parts, sameBy)
   local head = parts[1].d
   local items, complete = {}, true
   for i = 1, head.n do
     local p = parts[i]
-    if p and p.d.gen == head.gen and p.d.n == head.n then
+    if p and p.d.gen == head.gen and p.d.n == head.n and (not sameBy or p.by == parts[1].by) then
       for _, it in ipairs(p.d.items) do items[#items + 1] = it end
     else
       complete = false
@@ -215,6 +211,206 @@ end
 local function idLess(a, b)
   if #a ~= #b then return #a < #b end
   return a < b
+end
+
+-- ---------- Rosters (plan D1 to D5): the bound, the head, the publish and delete plans ----------
+-- Roster ids stay strings (19 or 20 digits); only gen cells are numbers.
+local SUFFIX = { "", "b", "c", "d" }
+local INDEX = { [""] = 1, b = 2, c = 3, d = 4 }
+
+-- A live, valid roster record's base, part index, kind and gen, read from the head cells by one match (no decode).
+local function rosterCells(key, r, now)
+  if not Codec.ValidKey(key) or not isRoster(key) or type(r) ~= "table" or type(r.body) ~= "string" then return nil end
+  if Codec.Expired(r.body, now) then return nil end
+  local kind, gen = string.match(r.body, "^(%a),(%d+),")
+  if not kind then return nil end
+  local base, suf = string.match(key, "^(g%d+)([bcd]?)$")
+  return base, INDEX[suf], kind, tonumber(gen)
+end
+
+-- A gone mark that may rank with the held records (the convergence rule under RosterDrop).
+local function candidate(key, g, records, now)
+  if type(key) ~= "string" or not string.match(key, "^g%d+[bcd]?$") or not Codec.ValidKey(key) then return false end
+  if records[key] ~= nil or type(g) ~= "table" or not g.bound then return false end
+  if g.kind ~= "G" and g.kind ~= "X" then return false end
+  local gen, ends = g.gen, g.ends
+  if type(gen) ~= "number" or gen ~= gen or gen == math.huge or gen == -math.huge then return false end
+  if ends ~= nil and type(ends) ~= "number" then return false end
+  if ends ~= nil and ends <= now - DAY then return false end
+  return not (g.kind == "X" and ends == nil and gen <= now - TEAM_DAYS * DAY)
+end
+
+-- The bound (D3a): pool A, bases whose part 1 is a live G, keeps the first MAX_ROSTERS; pool B, every other base,
+-- keeps the longest prefix whose records sum to at most MAX_ROSTER_OTHER. Order: base gen descending, then the larger
+-- key. Reads records and gone (optional); answers drop, back: the held keys the bound drops and the bound marks that
+-- come back, each a set ({ [key] = true }; back is {} without gone).
+-- Convergence: a bound mark in gone (bound, a finite number gen, kind G or X, a valid string g key, ends nil or a
+-- number, no record held there) is a true image of its dropped record, so it ranks with the held records; a base that
+-- ranks outside drops its held keys, as it would have in any order, and a base that ranks inside names its marks in
+-- back. A mark past ends + DAY, or an X mark with no ends past TEAM_DAYS of age, is no candidate. Clients settle after
+-- offers repeat until no mark comes back.
+-- A push-1 bound mark on part 1 with no gen drops its base whole and none of its marks come back.
+function Rules.RosterDrop(records, now, gone)
+  records = records or {}
+  local bases = {}
+  local function see(key, base, i, kind, gen, marked)
+    local b = bases[base]
+    if not b then b = { base = base, keys = {}, marks = {}, top = gen }; bases[base] = b end
+    local list = marked and b.marks or b.keys
+    list[#list + 1] = key
+    if gen > b.top then b.top = gen end
+    if i == 1 and kind == "G" then b.g1 = gen end
+  end
+  for key, r in pairs(records) do
+    local base, i, kind, gen = rosterCells(key, r, now)
+    if base then see(key, base, i, kind, gen) end
+  end
+  for key, g in pairs(gone or {}) do
+    if candidate(key, g, records, now) then
+      local base, suf = string.match(key, "^(g%d+)([bcd]?)$")
+      see(key, base, INDEX[suf], g.kind, g.gen, true)
+    end
+  end
+  local drop, back = {}, {}
+  local function out(b) for _, k in ipairs(b.keys) do drop[k] = true end end
+  local function inside(b) for _, k in ipairs(b.marks) do back[k] = true end end
+  local a, other = {}, {}
+  for _, b in pairs(bases) do
+    b.gen = b.g1 or b.top
+    local g = gone and records[b.base] == nil and gone[b.base]
+    if type(g) == "table" and g.bound and type(g.gen) ~= "number" then
+      out(b)
+    elseif b.g1 then
+      a[#a + 1] = b
+    else
+      other[#other + 1] = b
+    end
+  end
+  local function first(x, y)
+    if x.gen ~= y.gen then return x.gen > y.gen end
+    return idLess(y.base, x.base)
+  end
+  table.sort(a, first)
+  table.sort(other, first)
+  for i, b in ipairs(a) do if i > Rules.MAX_ROSTERS then out(b) else inside(b) end end
+  local held, full = 0, false
+  for _, b in ipairs(other) do
+    local n = #b.keys + #b.marks
+    if not full and held + n <= Rules.MAX_ROSTER_OTHER then held = held + n; inside(b) else full = true; out(b) end
+  end
+  return drop, back
+end
+
+-- Reads records only. Answers a held base's save: part 1's cells and author, x for a deleted base, mixed and other
+-- when a later part of the same gen has another author, newer ({ gen, by } of the held later part with the highest gen
+-- above part 1's, a newer save held only in part), top (the highest held part index) and keys (the base's live keys).
+-- nil when part 1 is not a live G or X.
+function Rules.RosterHead(records, base, now)
+  records = records or {}
+  local r = records[base]
+  local d = live(r, now) and Codec.Decode(r.body)
+  if not d or (d.kind ~= "G" and d.kind ~= "X") then return nil end
+  local h = { gen = d.gen, at = d.at, by = r.by, n = d.n, finish = d.finish, x = d.kind == "X" or nil, top = 1,
+    keys = {} }
+  for i, suf in ipairs(SUFFIX) do
+    local key = base .. suf
+    local _, _, kind, gen = rosterCells(key, records[key], now)
+    if gen then
+      h.keys[#h.keys + 1] = key
+      if i > h.top then h.top = i end
+      local by = records[key].by
+      if i > 1 and not h.x and kind == "G" and gen == d.gen and by ~= r.by then h.mixed, h.other = true, by end
+      if i > 1 and gen > d.gen and (not h.newer or gen > h.newer.gen) then h.newer = { gen = gen, by = by } end
+    end
+  end
+  return h
+end
+
+-- The overwrite warning (D5), pure. head is RosterHead's answer, base and baseBy the draft's. Answers { by, at, gone }
+-- for a newer save by another than me (part 1, or a later part held before its part 1), or the same gen by another
+-- than baseBy or mixed; else nil.
+function Rules.RosterConflict(head, base, baseBy, me)
+  if not head then return nil end
+  local by
+  local b = tonumber(base)
+  local nw = head.newer
+  if head.gen > (b or 0) and head.by ~= me then
+    by = head.by
+  elseif nw and nw.gen > (b or 0) and nw.by ~= me then
+    return { by = nw.by, at = nw.gen, gone = false }
+  elseif head.gen == b and (head.by ~= baseBy or head.mixed) then
+    by = (head.by ~= me and head.by) or head.other or head.by
+  else
+    return nil
+  end
+  return { by = by, at = head.gen, gone = head.x and true or false }
+end
+
+-- A base's next gen (above every live held part, at least now) and N, the parts a save or delete must cover.
+local function span(records, base, now)
+  local gen, n = now, 1
+  for i, suf in ipairs(SUFFIX) do
+    local key = base .. suf
+    local _, _, kind, g = rosterCells(key, records[key], now)
+    if g then
+      if g + 1 > gen then gen = g + 1 end
+      if i > n then n = i end
+      local d = i == 1 and kind == "G" and Codec.Decode(records[key].body)
+      if d and d.n > n then n = d.n end
+    end
+  end
+  return gen, math.min(n, #SUFFIX)
+end
+
+-- A roster's X body over source: gen and at as given, the end time gen + X_DAYS when source has none.
+local function rosterX(source, gen, at)
+  return Codec.Cancel(source, gen, at, gen + Rules.X_DAYS * DAY)
+end
+
+-- The publish plan (D1, D2, D4), pure: reads the draft d and records, writes nothing. Answers { put, gen } (put =
+-- { [key] = body }, an X for every suffix past the new parts up to N), or nil and "conflict" (with RosterConflict's
+-- answer, unless opts.force), the 13th roster's sentence, "parts", or "This draft cannot be read." for an id that is not
+-- 1 to 20 digits (so a plan never writes a key outside its own base).
+function Rules.PlanRoster(d, records, now, opts)
+  records, opts = records or {}, opts or {}
+  if type(d.id) ~= "string" or #d.id > 20 or not string.match(d.id, "^%d+$") then
+    return nil, "This draft cannot be read."
+  end
+  local base = "g" .. tostring(d.id)
+  local c = Rules.RosterConflict(Rules.RosterHead(records, base, now), d.base, d.baseBy, opts.me)
+  if c and not opts.force then return nil, "conflict", c end
+  local shared = 0
+  for key, r in pairs(records) do
+    if key ~= base and Codec.ValidKey(key) and string.match(key, "^g%d+$") and live(r, now)
+      and string.sub(r.body, 1, 2) == "G," then
+      shared = shared + 1
+    end
+  end
+  if shared >= Rules.MAX_ROSTERS then
+    return nil, Rules.MAX_ROSTERS .. " rosters are shared at most. Delete one first."
+  end
+  local gen, N = span(records, base, now)
+  local at = d.made
+  if type(at) == "number" and at > now then at = now end
+  local put = Codec.EncodeRoster(d, gen, at)
+  if not put then return nil, "parts" end
+  for i = count(put) + 1, N do put[base .. SUFFIX[i]] = rosterX(put[base], gen, at) end
+  return { put = put, gen = gen }
+end
+
+-- The delete plan (D2, D7), pure: answers { put, gen }, an X on every part up to N that is not already an X, held or
+-- not; nil, "gone" when part 1 is not a live held G.
+function Rules.PlanDelete(records, base, now)
+  records = records or {}
+  local r = records[base]
+  if not live(r, now) or string.sub(r.body, 1, 2) ~= "G," then return nil, "gone" end
+  local gen, N = span(records, base, now)
+  local put = {}
+  for i = 1, N do
+    local p = records[base .. SUFFIX[i]]
+    if not (live(p, now) and isX(p.body)) then put[base .. SUFFIX[i]] = rosterX(r.body, gen, now) end
+  end
+  return { put = put, gen = gen }
 end
 
 function Rules.View(records, now, keyFn)
@@ -280,10 +476,10 @@ function Rules.View(records, now, keyFn)
   for _, ev in ipairs(view.events) do raidOf[ev.id] = ev end
   view.lineups, view.lineupOf = {}, {}
   local newest = {}
-  for base, parts in pairs(gather(records, now, "g")) do
+  for base, parts in pairs(gather(records, now, "g", Rules.RosterDrop(records, now))) do
     if parts[1] and parts[1].d.size then
       local head = parts[1].d
-      local items, complete = assemble(parts)
+      local items, complete = assemble(parts, true)
       local good = Codec.RosterCheck(head.size, items)
       local seen, groups, reserve = {}, {}, {}
       for g = 1, head.size / 5 do groups[g] = { false, false, false, false, false } end

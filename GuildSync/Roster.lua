@@ -77,6 +77,7 @@ scanRoster = function(force)
     count = countOrReason,
     partial = partial or nil, -- true: fewer members than the guild has, do not read absences as leaves
   }
+  if ns.History then ns.Safe("History", ns.History.OnRoster, db.guild.name, members, partial, now) end -- #144
   ns.Fire("rosterRead", partial and true or false, countOrReason) -- module addons hear the read (M.On)
   ns.CheckGate() -- a known roster can open the comm gate
 end
@@ -101,7 +102,11 @@ local function scanGuildLog()
       table.insert(entries, { type = e.type, target = Compat.ShortName(e.player1), ts = ts })
     end
   end
-  ns.DB().guildLog = { entries = entries }
+  local db = ns.DB()
+  db.guildLog = { entries = entries }
+  -- #144: the kept log, keyed by the guild's name (the roster's when the client has none yet)
+  local guildName = Compat.GuildInfo() or (type(db.guild) == "table" and db.guild.name)
+  if ns.History then ns.Safe("History", ns.History.OnGuildLog, guildName, entries, now) end
 end
 
 -- Officer actions (Window.lua, 0.9): ask for a fresh roster and read the next update at once, and scan now on demand.

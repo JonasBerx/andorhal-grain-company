@@ -10,7 +10,7 @@ local function myKey()
   return c and c.MyKey() or nil
 end
 
--- List.CanWrite() -> true | false, "roster" | "guild" | "demo" | "officer"
+-- List.CanWrite() -> true | false, "roster" | "partial" | "guild" | "demo" | "officer"
 function List.CanWrite()
   return ns.Store.CanWriteOfficer()
 end
@@ -59,9 +59,16 @@ local LINES = {
   target = "That target is not on the list.",
   status = "A target is open, removed or rejected.",
 }
+-- the reasons GuildSync.Comm.OfficerCheck gives (API 12): its own sentence is shown (issue #148)
+local HUB = { roster = true, partial = true, officer = true }
 
 -- List.RefusalLine(why) -> one line for the page and /kos.
 function List.RefusalLine(why)
+  local c = HUB[why] and type(GuildSync) == "table" and GuildSync.Comm or nil
+  if c and c.OfficerCheck then
+    local officer, got, text = c.OfficerCheck()
+    if not officer and got == why and type(text) == "string" then return text end
+  end
   if why == "open" then
     return "The list is full: " .. tostring(ns.Store.OPEN_MAX) .. " open targets. Remove one first."
   end

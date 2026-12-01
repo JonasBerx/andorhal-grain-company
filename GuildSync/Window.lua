@@ -462,6 +462,8 @@ local function placeChar(L)
   ch.errors:SetPoint("TOPLEFT", 0, -(C.rowY + fit * C.rowH))
   Kit.PlaceModuleRow(ch.errors, statusW)
   ch.errors:Show()
+  -- What this character may do (issue #143): under the Errors row, above the buttons
+  if ui.maydo then ns.OfficerView.PlaceMayDo(ui, L, C.rowY + (fit + 1) * C.rowH + 4, C.buttons.h + 8) end
 end
 
 -- The class art on the card (d530): Kit.ClassBackground sets the atlas on both textures (which resets the tex coords in
@@ -521,6 +523,7 @@ local function drawChar()
     ch.n = i
   end
   fillRow(ch.errors, View.ErrorsMark(ns.DB().errors))
+  if ui.maydo and not ns.Safe("Window", ns.OfficerView.DrawMayDo, ui) then ui.maydo.block:Hide() end
   placeChar(ui.layout)
 end
 
@@ -1819,10 +1822,14 @@ local function buildOverview(p, u)
 end
 
 -- Redraws the Overview. Skipped when neither the roster nor the guild log changed since the last draw, unless the
--- page was just opened (o.stamp cleared).
+-- page was just opened or Crafting's skill fact changed (o.stamp cleared).
 function Window.DrawOverview()
   local o = ui and ui.overview
   if not o then return end
+  if ui.needs then -- Needs you (issue #143): drawn on every refresh, the guild log placed under it
+    if not ns.Safe("Window", ns.OfficerView.DrawNeeds, ui) then ui.needs.count = 0 end
+    Window.PlaceOverviewLog(ui.layout)
+  end
   local guild = syncRows()
   local _, log = source()
   if o.stamp == roster.stamp and o.logTable == log then return end
@@ -1865,7 +1872,12 @@ function Window.DrawOverview()
   o.onlineMore:SetText(View.MoreText(more))
   o.onlineEmpty:SetText(#online == 0 and View.NOBODY_ONLINE or "")
 
-  local profs = View.ProfessionsCovered(rows)
+  -- Crafting's shared skill over the roster rank (ticket 158); none in demo (d148), none without Crafting (nil)
+  local Wire = ns.Comm and ns.Comm.Wire
+  local profs = View.ProfessionsCovered(rows, not demoOn() and ns.Fact and Wire and function(name, id)
+    local key = Wire.Key(name)
+    return key and ns.Fact("crafting", "skill", key .. ":" .. id) or nil
+  end or nil)
   for i = 1, View.PROF_LIMIT do
     local f, p = o.profs[i], profs[i]
     if f and p then
@@ -1943,7 +1955,20 @@ local function placeOverview(o, L)
   end
   placeSegments(o)
   placeChips(o)
-  o.logBlock:SetShown(View.OverviewLayout(L.contentH).logShown)
+  Window.PlaceOverviewLog(L)
+end
+
+-- The guild log block at its place, under the Needs you block when that shows (issue #143), and shown only when its
+-- last row fits. Makes no frame.
+function Window.PlaceOverviewLog(L)
+  local o = ui and ui.overview
+  if not o or type(L) ~= "table" then return end
+  if ui.needs then ns.OfficerView.PlaceNeeds(ui, L) end
+  local extra = ui.needs and ui.needs.height or 0
+  o.logBlock:ClearAllPoints()
+  o.logBlock:SetPoint("TOPLEFT", 0, -(OL.logHeader + extra))
+  o.logBlock:SetPoint("TOPRIGHT", 0, -(OL.logHeader + extra))
+  o.logBlock:SetShown(View.OverviewLayout(L.contentH - extra).logShown)
 end
 
 -- What the Overview shows now (its frames). For the tests.
@@ -2299,7 +2324,18 @@ local function memberMenu(r, guid)
     for _, f in ipairs(r.pool) do if f.guid == guid and f:IsShown() then owner = f end end
   end
   if not owner then return end
-  Kit.ContextMenu(owner, function(_, root)
+  Window.MemberMenu(owner, guid)
+end
+
+-- The member menu on owner for the recorded member guid, for any page (issue #143; the Roster's row menu is this
+-- one): the name, Whisper, then the panel's actions for that member, with the same gates (View.MemberActions,
+-- View.ActionBlock), Remove's confirm and the fresh rank read at the pick. True when a menu opened.
+function Window.MemberMenu(owner, guid)
+  if type(owner) ~= "table" then return false end
+  syncRows()
+  local row = rowByGuid(guid)
+  if not row then return false end
+  return Kit.ContextMenu(owner, function(_, root)
     root:CreateTitle(row.name)
     root:CreateButton("Whisper", safely(function() whisperMember(guid, row.name) end))
     local acts = shownActions(row)
@@ -2812,13 +2848,14 @@ local modulePages = {}
 local function showPage(key)
   currentPage = key
   if not ui then return end
-  for _, list in ipairs({ View.PAGES, modulePages }) do
+  for _, list in ipairs({ View.PAGES, modulePages, { View.OFFICERS_PAGE } }) do
     for _, page in ipairs(list) do
       local p, b = ui.pages[page.key], ui.side[page.key]
       if p then if page.key == key then p:Show() else p:Hide() end end
       if b then Window.MarkChosen(b, page.key == key) end
     end
   end
+  if ui.officersRow then Window.MarkChosen(ui.officersRow, key == View.OFFICERS_PAGE.key) end
 end
 
 -- true, or nil and why. Only before the window is built: a later page shows after /reload.
@@ -2870,8 +2907,15 @@ function Window.ShowModulePage(key)
   if ui and ui.pages[key] then Window.ShowPage(key) end
 end
 
+-- Opens the window on the Officers page at that tab (board 2.0, ask 1 from 145). True when shown; false for a
+-- character that is not an officer or a key with no tab.
+function Window.ShowOfficerTab(key)
+  return ns.OfficerView ~= nil and ns.OfficerView.ShowTab(key) == true
+end
+
 -- Switches page (the sidebar). The page stays chosen until the game reloads.
 function Window.ShowPage(key)
+  if key == View.OFFICERS_PAGE.key and not Window.PlaceSide() then return end -- officers only
   showPage(key)
   if ui and ui.overview then ui.overview.stamp = nil end
   Window.Refresh()
@@ -2901,6 +2945,14 @@ local function buildSidebar(f, u)
     end
     if not page.gear or settingsPath == "window" then u.pages[page.key] = pageFrame(f) end -- Settings: Options paths have no page
   end
+  -- the Officers page (issue #143): its row hidden until Window.PlaceSide finds an officer
+  local op = View.OFFICERS_PAGE
+  local b = Window.SideRow(strip, op.label, op.icon, function() ns.Safe("Window", Window.ShowPage, op.key) end)
+  if b then
+    b:Hide()
+    u.officersRow = b -- not in u.side: that holds View.PAGES' rows and the modules'
+  end
+  u.pages[op.key] = pageFrame(f)
   return true
 end
 
@@ -2922,6 +2974,30 @@ local function buildModulePages(f, u)
       end
     end
   end
+end
+
+-- The sidebar rows for View.SideLayout: the Officers row shown to an officer (OfficerView.IsOfficer; anyone in demo)
+-- whose page was built, every row below it one step down. True when the row shows. Makes no frame.
+function Window.PlaceSide()
+  if not ui then return false end
+  local on = ns.OfficerView ~= nil and ui.officers ~= nil and ns.OfficerView.IsOfficer() or false
+  local S = View.SideLayout(on)
+  for key, y in pairs(S) do
+    local b = key == View.OFFICERS_PAGE.key and ui.officersRow or ui.side[key]
+    if b and key ~= "moduleY" then
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", ROW_X, y)
+    end
+  end
+  if ui.officersRow then ui.officersRow:SetShown(on) end
+  for i, page in ipairs(modulePages) do
+    local b = ui.side[page.key]
+    if b then
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", ROW_X, S.moduleY - (i - 1) * View.SIDE.step)
+    end
+  end
+  return on
 end
 
 -- The title bar: GuildSync's title, counts, demo banner and the Settings gear. On the modern frame they go on one holder
@@ -3062,6 +3138,15 @@ local function build()
     if u.search then u.search:Hide() end
   end
   buildModulePages(f, u)
+  local OV = ns.OfficerView -- the officer surfaces (issue #143); a build that throws is recorded under Window
+  if OV then
+    if P.officers and not ns.Safe("Window", OV.BuildPage, P.officers, u) then
+      u.officers = nil
+      P.officers:Hide()
+    end
+    if not ns.Safe("Window", OV.BuildNeeds, P.overview, u) then u.needs = nil end
+    if not ns.Safe("Window", OV.BuildMayDo, P.char, u) then u.maydo = nil end
+  end
   buildGrip(f, u)
 
   f:SetScript("OnShow", function(self)
@@ -3108,6 +3193,7 @@ function Window.Refresh()
   local guild = syncRows()
   ui.title:SetText(View.TitleText(guild))
   ui.counts:SetText(View.TitleCounts(roster.all))
+  if not Window.PlaceSide() and currentPage == View.OFFICERS_PAGE.key then showPage(View.DEFAULT_PAGE) end
   if currentPage == "roster" then
     Window.DrawRoster(false)
   elseif currentPage == "overview" then
@@ -3118,6 +3204,8 @@ function Window.Refresh()
     ns.Safe("Window", drawModules)
   elseif currentPage == "search" then
     ns.Safe("Window", drawSearch) -- the cached groups only; Search.Run runs from typing and Enter (f6278)
+  elseif currentPage == View.OFFICERS_PAGE.key then
+    ns.Safe("Window", ns.OfficerView.DrawPage, ui)
   else
     for _, page in ipairs(modulePages) do
       local p = ui.pages[page.key]
@@ -3161,6 +3249,13 @@ function Window.Close()
 end
 
 ns.On("demo", function() drawBanner() Window.Refresh() end, "Window") -- the banner and pages follow the toggle at once
+-- Crafting's skill fact changed: the Overview's profession bars redraw (ticket 158), debounced like any change; the
+-- dropped stamp makes DrawOverview draw with the roster unchanged
+ns.On("facts", function(id)
+  if id ~= "crafting" then return end
+  if ui and ui.overview then ui.overview.stamp = nil end
+  Window.Changed()
+end, "Window")
 
 -- Core calls this after every event it hands to the modules and after every slash command: the window, when open,
 -- redraws once a moment later instead of once per event.

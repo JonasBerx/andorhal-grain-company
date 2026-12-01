@@ -1,13 +1,14 @@
 local _, ns = ...
 if not ns.M then return end
 
--- The chosen raid's lower half (right card, plan Task 5): the people panel (the kit's panel fill and its own ScrollFrame)
--- with the sign-ups by kind and No answer (bench included); for a viewer (ns.SeesInvites) on a complete raid today the
--- Tonight section first (ns.DrawInviteLists, InvitesView.lua, through P.draw); the viewer's invite bar above the card's
--- bottom rim. Everything is drawn on card.body. A name is its own FontString, only ns.Escape'd, its class colour set
--- with SetTextColor (d635); the grey "(online)" / "(offline)" marker is a second FontString. Nothing runs without a
--- click: Whisper, Invite and Invite next sign-ups act only from OnClick, through ns.Whisper and ns.InviteClick
--- (Tools.lua), looked up at call time.
+-- The chosen raid's lower half (right card, plan Task 5): the people panel (the kit's panel fill and its own
+-- ScrollFrame) with the sign-ups by kind and No answer (bench included); for a viewer (ns.SeesInvites) on a complete
+-- raid today the Tonight section first (ns.DrawInviteLists, InvitesView.lua, through P.draw); the viewer's invite bar
+-- above the card's bottom rim. With the Tonight tab (ns.ShowTab and ns.DrawTonight) that raid's section and bar show
+-- here only while the all-lists choice is on (ns.AllLists), under a Back to Tonight button. Everything is drawn on
+-- card.body. A name is its own FontString, only ns.Escape'd, its class colour set with SetTextColor (d635); the grey
+-- "(online)" / "(offline)" marker is a second FontString. Nothing runs without a click: Whisper, Invite and Invite
+-- next sign-ups act only from OnClick, through ns.Whisper and ns.InviteClick (Tools.lua), looked up at call time.
 
 local M = ns.M
 local K = M.Kit
@@ -127,7 +128,7 @@ function ns.BuildSignups(card)
   P.result = ns.Label(body, T.highlightSmall)
   P.result:SetWordWrap(true)
   grey(P.result)
-  P.invite = K.Button(body, "Invite next sign-ups", 160)
+  P.invite = K.Button(body, ns.Text.InviteNext(5), 160)
   P.invite:SetScript("OnClick", function()
     M.Safe(function()
       local click = ns.InviteClick
@@ -266,9 +267,17 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
     P.scroll:SetVerticalScroll(0)
     P.first = true -- the result line holds its first words until an invite click answers in it
   end
+  -- ticket 57: a viewer on a complete raid today. Wave 4: with the Tonight tab (the shell's ns.ShowTab and 57's
+  -- ns.DrawTonight) the Tonight section and the bar live there; this tab shows them only while the session's
+  -- all-lists choice is on (ns.AllLists), with Back to Tonight on top. Every other case draws as before.
+  P.tonight = (viewer and ev.complete and ns.Tonight(ev, t, date)) and true or false
+  local shell = type(ns.ShowTab) == "function" and type(ns.DrawTonight) == "function"
+  local allOn = type(ns.AllLists) == "function" and ns.AllLists() == true
+  P.lists = P.tonight and (not shell or allOn)
+  local bar = viewer and not (P.tonight and shell and not allOn)
   -- the panel
   local y = top or 0
-  local bottom = viewer and (barY - 10) or (L.cardH - 24)
+  local bottom = bar and (barY - 10) or (L.cardH - 24)
   P.panel:ClearAllPoints()
   P.panel:SetPoint("TOPLEFT", card.body, "TOPLEFT", 12, -y)
   P.panel:SetSize(IW, math.max(1, bottom - y))
@@ -279,10 +288,16 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
   local D = { PW = PW, roleShown = PW >= 390, rows = rows, me = me }
   D.nameW = (D.roleShown and PW - 180 or PW) - 34 - 70
   local py = 6
-  -- the Tonight section first (ticket 57): a viewer, a complete raid, today; InvitesView.lua draws it
-  P.tonight = (viewer and ev.complete and ns.Tonight(ev, t, date)) and true or false
+  -- the Tonight section first; InvitesView.lua draws it
   P.st = nil
-  if P.tonight then
+  if P.lists and shell then
+    P.draw.button("Back to Tonight", 10, py, 120, function()
+      if type(ns.SetAllLists) == "function" then ns.SetAllLists(false) end
+      ns.ShowTab("tonight")
+    end)
+    py = py + 26
+  end
+  if P.lists then
     local state, lists = ns.InviteState, ns.DrawInviteLists
     if type(state) == "function" then P.st = state(ev, t) end
     if P.st and type(lists) == "function" then
@@ -315,7 +330,7 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
   py = py + 4
   P.child:SetHeight(math.max(10, py))
   -- the viewer's bar
-  if not viewer then return end
+  if not bar then return end
   rule(P.barDiv, 12, -(barY - 6))
   at(P.result, 12, -(barY + 1))
   P.result:SetWidth(IW - 172)
@@ -335,6 +350,7 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
       P.result:SetText("One click invites the next " .. n .. " online primary and late sign-ups.")
     end
   end
+  P.invite:SetText(ns.Text.InviteNext(ns.DB().batch or 5)) -- the label follows the batch, as Tonight's does
   at(P.invite, -12, -(barY + 2), "TOPRIGHT")
   P.invite:Show()
 end

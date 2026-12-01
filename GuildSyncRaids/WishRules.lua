@@ -1,15 +1,21 @@
 local _, ns = ...
 if not ns.M then return end
 -- WishRules.lua: 58 wave 1. The wish list rules: the paste reader, the own-list edits and the record codec
--- (WISH-FORMAT.md). Pure: no M call, no saved data, every time passed in. Every answer is a new table.
+-- (WISH-FORMAT.md). Pure: no M call, no saved data, every time passed in. Every answer is a new table, except that
+-- R.Within counts in the state table it is given.
 --   R.ReadPaste(text) -> { ids, unread, more }
 --   R.Add(list, ids, spec, t) -> list, { added, dup, full }      R.Sentence(report) -> string | nil
 --   R.Remove(list, i, t), R.Move(list, i, dir, t), R.SetSpec(list, i, spec, t) -> list | nil, why
 --   R.PackBody(list) -> body | nil, why    R.UnpackBody(body, now) -> list | { newer = true } | nil, why
 --   R.UnpackMsg(logical, proto, t) -> msg | nil    the raids_w unpack (a P keeps its body as sent); never reads the header
+--   R.PackMsg(m) -> logical | nil    the inverse of R.UnpackMsg; a D or R entry with no good hash is 00000000
+--   R.Within(state, from, kind, subject, version, n, t) -> boolean    the raids_w limit: R.P_CHUNKS chunks a P,
+--     the subject its sender, R.LIMIT_LISTS Ps per sender per R.LIMIT_WINDOW s
 --   R.MarkHas(list, heldFn) -> list, changed | nil, why    heldFn(id) true marks, false unmarks, anything else keeps
 --   R.WholeLink(text) -> text | nil    the text when it is exactly one game item link, else nil
 --   R.SayLine(itemText, rows, max, pack) -> text | nil, why    "Wants <item>: A, B (os) (has it)" on one line
+--   R.TipLine(wants) -> text | nil    "Wanted by <n> (main spec | off spec | <m> main spec)" over the ns.Wants rows
+--     whose has is not true; nil for none or a non-table
 
 local R = {}
 ns.WishRules = R
@@ -341,6 +347,55 @@ function R.UnpackMsg(logical, proto, t)
   return nil
 end
 
+-- the inverse of R.UnpackMsg (LinksStore.lua's packMsg form); every number as plain digits (LuaJIT's tostring writes
+-- a 16-digit rev in exponent form). A D or R entry with no good hash (the asker holds no record) is written 00000000,
+-- which still loses to any held record.
+function R.PackMsg(m)
+  if type(m) ~= "table" then return nil end
+  if m.t == "P" then return table.concat({ "P", m.key, digits(m.rev), m.hash or "", m.body or "" }, "~") end
+  if m.t == "H" then return "H~" .. (m.hash or "") end
+  if m.t == "D" or m.t == "R" then
+    local list = {}
+    for _, e in ipairs(m.entries or {}) do
+      list[#list + 1] = e.key .. "," .. digits(e.rev or 0) .. "," .. (validHash(e.hash) and e.hash or "00000000")
+    end
+    return m.t .. "~" .. table.concat(list, ";")
+  end
+  return nil
+end
+
+-- ---------- the raids_w bound (the registry's limit) ----------
+
+R.P_CHUNKS = 6           -- chunks in one P: the largest legal P is 5, one spare
+R.LIMIT_WINDOW = 600     -- seconds of one sender's window (CommSync.lua SERVED_WINDOW)
+R.LIMIT_LISTS = 600      -- P messages per sender per window: the queue's own ceiling (one chunk a second)
+
+-- state: { senders = { [from] = { start, n } }, swept = t }. Every P counts, a repeat of one version too; a refused
+-- P counts nothing. At most once a window the senders whose window ended are dropped.
+function R.Within(state, from, kind, subject, version, n, t)
+  if kind ~= "P" then return true end
+  if subject ~= from then return false end
+  if type(n) ~= "number" or n > R.P_CHUNKS then return false end
+  if tonumber(tostring(version)) == nil then return false end
+  state.senders = state.senders or {}
+  if not state.swept then
+    state.swept = t
+  elseif t >= state.swept + R.LIMIT_WINDOW then
+    for k, s in pairs(state.senders) do
+      if t >= s.start + R.LIMIT_WINDOW then state.senders[k] = nil end
+    end
+    state.swept = t
+  end
+  local s = state.senders[from]
+  if not s or t >= s.start + R.LIMIT_WINDOW then
+    s = { start = t, n = 0 }
+    state.senders[from] = s
+  end
+  if s.n >= R.LIMIT_LISTS then return false end
+  s.n = s.n + 1
+  return true
+end
+
 -- ---------- the wants line ----------
 
 -- anchored at both ends; the data is item-string characters only and the name holds no |, ] or control byte
@@ -391,4 +446,19 @@ function R.SayLine(itemText, rows, max, pack)
     k = k - 1
   end
   return nil, "too long"
+end
+
+function R.TipLine(wants)
+  if type(wants) ~= "table" then return nil end
+  local n, m = 0, 0
+  for _, row in ipairs(wants) do
+    if type(row) == "table" and row.has ~= true then
+      n = n + 1
+      if row.spec == "m" then m = m + 1 end
+    end
+  end
+  if n == 0 then return nil end
+  if m == n then return "Wanted by " .. n .. " (main spec)" end
+  if m == 0 then return "Wanted by " .. n .. " (off spec)" end
+  return "Wanted by " .. n .. " (" .. m .. " main spec)"
 end

@@ -44,7 +44,6 @@ local SMALL = { big = false, w = 586, h = 356, left = 300, rightX = 308, officer
 local FLAIR_Y, FLAIR_H, TABLE_Y, ROWS_Y = 46, 44, 96, 24
 
 local SAY = {
-  officer = "Only officers can do that.",
   unknown = "That character is not in the guild.",
   self = "You cannot hide your own follower.",
   name = "That name cannot be hidden.",
@@ -64,14 +63,9 @@ end
 
 local function paint(hex, s) return "|cff" .. hex .. s .. "|r" end
 
-local function refuse(why)
-  if why ~= "demo" then ns.Say(SAY[why] or "You cannot do that now.") end
-end
-
-local function amOfficer()
-  local C = GuildSync.Comm
-  local me = C.MyKey()
-  return me ~= nil and C.IsOfficer(me) == true
+-- text: the hub's sentence for an officer refusal (GuildSync.Comm.OfficerCheck, issue #151).
+local function refuse(why, text)
+  if why ~= "demo" then ns.Say(text or SAY[why] or "You cannot do that now.") end
 end
 
 local function firstName(s) return s:match("^(%S+)") or s end
@@ -174,9 +168,9 @@ local function clickRow(ui, data, mouse)
     openMember(ui, data.group)
     return
   end
-  if not data.name or not amOfficer() then return end
-  local done, why = ns.SetHidden(data.key, data.name, true)
-  if not done then refuse(why) end
+  if not data.name or not GuildSync.Comm.OfficerCheck() then return end
+  local done, why, text = ns.SetHidden(data.key, data.name, true)
+  if not done then refuse(why, text) end
   GuildTab.Refresh(ui.f)
 end
 
@@ -331,16 +325,16 @@ end
 
 local function saveBank(ui, v)
   local value = (v.officer.box:GetText() or ""):match("^%s*(.-)%s*$")
-  local done, why = ns.SetBankRecipient(value ~= "" and value or nil)
-  if done then ns.Say("Saved.") else refuse(why) end
+  local done, why, text = ns.SetBankRecipient(value ~= "" and value or nil)
+  if done then ns.Say("Saved.") else refuse(why, text) end
   GuildTab.Refresh(ui.f)
 end
 
 local function showAgain(ui)
   local first = ns.Hides()[1]
   if not first then return end
-  local done, why = ns.SetHidden(first.owner, first.name, false)
-  if not done then refuse(why) end
+  local done, why, text = ns.SetHidden(first.owner, first.name, false)
+  if not done then refuse(why, text) end
   GuildTab.Refresh(ui.f)
 end
 
@@ -591,7 +585,7 @@ local function layoutBoard(v, officer)
 end
 
 local function drawBoardPage(ui, v, entries)
-  local s, officer = v.s, amOfficer()
+  local s, officer = v.s, GuildSync.Comm.OfficerCheck() == true
   layoutBoard(v, officer)
   local all = followerRows(entries)
   drawBoard(ui, v.top, s, s.top, ranked(all, byLevel), statWins)

@@ -453,6 +453,17 @@ local function slash(rest)
   for _, e in ipairs(HEARTHSTONE) do CraftHost.Say(probeLine(e)) end
 end
 
+-- The fact "skill": a directory record's rank for "<crafter key>:<skill line id>"; nil for a bad key, no record, a
+-- tombstone or a rank that is not a number. Reads the saved directory without creating it.
+function CraftHost.Skill(key)
+  local who, id = string.match(type(key) == "string" and key or "", "^(.+):(%d+)$")
+  local _, dir = CraftCompat.Saved()
+  local rec = who and type(dir) == "table" and type(dir.crafters) == "table" and dir.crafters[who]
+  if type(rec) ~= "table" or rec.gone or type(rec.profs) ~= "table" then return nil end
+  local p = rec.profs[tonumber(id)]
+  return type(p) == "table" and type(p.rank) == "number" and p.rank or nil
+end
+
 -- ---------- registration (D12) ----------
 
 -- Registers the module once with the hub (the last line of CraftUI.lua), then attaches CraftSync. Returns M or nil.
@@ -465,6 +476,8 @@ function CraftHost.Register()
     demo = stored.demo, status = stored.status, slash = slash,
     -- the hub's search box (API 8): CraftHost.SearchFind is set later, in CraftUI.lua (the S6 thin wrapper)
     search = { find = function(text) return CraftHost.SearchFind and CraftHost.SearchFind(text) end },
+    -- the hub Overview's profession skill (ticket 158): "<crafter key>:<skill line id>" -> the stored rank, or nil
+    facts = { skill = function(key) return CraftHost.Skill(key) end },
     -- a pass carries the probe's facts: build, crafting orders, guild recipe lookup (d422 q350)
     selftest = stored.selftest and function()
       local state, text = stored.selftest()

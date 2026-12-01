@@ -2,23 +2,39 @@ local _, ns = ...
 if not ns.M then return end
 
 -- The pure codec for the raids_n record bodies (ticket 61, N1 and N2; plan "Wire and saved shapes"): keys, escapes,
--- cleaning, caps and the two-part cut. Exports ns.NotesCodec: V, LIMITS, ValidKey, Clean, Utf8, Decode, Pack. No client
--- calls, no frame, no saved data.
+-- cleaning, caps and the two-part cut. Exports ns.NotesCodec: V, LIMITS, ValidKey, Clean, Utf8, WireLen, Decode, Pack.
+-- No client calls, no frame, no saved data.
 --   r<id>: R,1,<gen>,1,1,<name>,<words>,<sketches>;<bossId>...
---   b<id>: B,1,<gen>,1,<n>,<raidId>,<name>,<text1>   b<id>b: B,1,<gen>,2,2,<text2>
---   j<id>: J,1,<gen>,1,<n>;j,<no>,<name>,<hint>;h,<no>,<team>,<holder>...   j<id>b: J,1,<gen>,2,2;...
+--   b<id>: B,1,<gen>,1,<n>,<raidId>,<name>,<text1>[,<tag>]   b<id>b: B,1,<gen>,2,2,<text2>,<tag>
+--   j<id>: J,1,<gen>,1,<n>[,<tag>];j,<no>,<name>,<hint>;h,<no>,<team>,<holder>...   j<id>b: J,1,<gen>,2,2,<tag>;...
+--   <tag> (N3, the pair tag): both parts of a two-part record carry the same 8 hex digits, an Adler-32 of the whole
+--   escaped note (b) or of the joined rows (j); a one-part record has none. A cell that is not 1 to 8 [0-9a-f] reads
+--   as no tag.
 --   any key, deleted: X,1,<gen>
 
 local NC = { V = 1 }
 ns.NotesCodec = NC
 
 local L = { PART = 2000, RECV = 3000, NOTE = 3600, NAME = 40, HINT = 120, WORDS = 120, SKETCH = 120, JOBS = 20,
-  HOLDERS = 5, BOSSES = 20, PARTS = 2 }
+  HOLDERS = 5, BOSSES = 20, PARTS = 2, RECORDS = 90 }
 NC.LIMITS = L
 
 local CEIL = 4102444800
 local TAG = { r = "R", b = "B", j = "J" }
 local ESC = { ["%"] = "%25", ["~"] = "%7E", [";"] = "%3B", [","] = "%2C", ["|"] = "%7C", ["\n"] = "%0A" }
+
+local function pairTag(s)
+  local a, b = 1, 0
+  for i = 1, #s do
+    a = (a + string.byte(s, i)) % 65521
+    b = (b + a) % 65521
+  end
+  return string.format("%04x%04x", b, a)
+end
+
+local function tagCell(s)
+  if type(s) == "string" and #s <= 8 and string.match(s, "^[0-9a-f]+$") then return s end
+end
 
 local function digits(s) return type(s) == "string" and #s <= 20 and string.match(s, "^%d+$") ~= nil end
 
@@ -79,6 +95,9 @@ function NC.Utf8(s)
 end
 
 local function esc(s) return (string.gsub(s, "[%%~;,|\n]", ESC)) end
+
+-- The bytes s takes on the wire after the save's cleaning (keepBreaks for the note).
+function NC.WireLen(s, keepBreaks) return #esc(NC.Utf8(NC.Clean(s, nil, keepBreaks))) end
 
 -- %XX in either hex case; a bad or cut escape gives nil (Codec.lua:47-55).
 local function unesc(s)
@@ -193,9 +212,11 @@ function NC.Decode(key, body)
       if not digits(rec.raid) or not rec.name then return nil, "cell" end
     end
     rec.escLen = #t
+    rec.tag = tagCell(part == 1 and h[9] or h[7])
     rec.text = rec.escLen <= L.NOTE and cell(t, nil, 0, true) or nil
     if not rec.text then return nil, "note" end
   else
+    rec.tag = tagCell(h[6])
     return decodeJobs(rec, rows)
   end
   return rec
@@ -230,12 +251,16 @@ local function packJobs(id, g, jobs)
   end
   -- Cut only between rows (Codec.lua:79-102).
   local function head(i, n) return "J,1," .. g .. "," .. i .. "," .. n end
-  local parts, cur = {}, { head(1, 1) }
+  local one = head(1, 1) .. (#rows > 0 and ";" .. table.concat(rows, ";") or "")
+  if #one <= L.PART then return { ["j" .. id] = one } end
+  -- Two parts: both heads carry the pair tag of the joined rows.
+  local tag = "," .. pairTag(table.concat(rows, ";"))
+  local parts, cur = {}, { head(1, 2) .. tag }
   local size = #cur[1]
   for _, row in ipairs(rows) do
     if #cur > 1 and size + 1 + #row > L.PART then
       parts[#parts + 1] = cur
-      cur = { head(2, 2) }
+      cur = { head(2, 2) .. tag }
       size = #cur[1]
     end
     cur[#cur + 1] = row
@@ -243,8 +268,7 @@ local function packJobs(id, g, jobs)
   end
   parts[#parts + 1] = cur
   if #parts > L.PARTS then return nil, "parts" end
-  if #parts == 1 then return { ["j" .. id] = table.concat(cur, ";") } end
-  parts[1][1] = head(1, 2)
+  if #parts == 1 then return { ["j" .. id] = one } end
   return { ["j" .. id] = table.concat(parts[1], ";"), ["j" .. id .. "b"] = table.concat(parts[2], ";") }
 end
 
@@ -272,19 +296,21 @@ function NC.Pack(rec)
     if not digits(rec.raid) then return nil, "id" end
     local name = NC.Clean(rec.name, L.NAME)
     if not name or name == "" then return nil, "name" end
-    local e = esc(NC.Clean(rec.text, nil, true))
+    local e = esc(NC.Utf8(NC.Clean(rec.text, nil, true)))
     if #e > L.NOTE then return nil, "note" end
     local function head(n) return "B,1," .. g .. ",1," .. n .. "," .. rec.raid .. "," .. esc(name) .. "," end
     if #head(1) + #e <= L.PART then return { ["b" .. id] = head(1) .. e } end
     -- The note cut: back off a UTF-8 continuation byte after the cut and an escape split by it.
-    local c = L.PART - #head(2)
+    local tag = "," .. pairTag(e)
+    local c = L.PART - #head(2) - #tag
     while c > 0 do
       local after = string.byte(e, c + 1)
       if not ((after and after >= 128 and after <= 191) or string.sub(e, c, c) == "%"
         or string.sub(e, c - 1, c - 1) == "%") then break end
       c = c - 1
     end
-    return { ["b" .. id] = head(2) .. string.sub(e, 1, c), ["b" .. id .. "b"] = "B,1," .. g .. ",2,2," .. string.sub(e, c + 1) }
+    return { ["b" .. id] = head(2) .. string.sub(e, 1, c) .. tag,
+      ["b" .. id .. "b"] = "B,1," .. g .. ",2,2," .. string.sub(e, c + 1) .. tag }
   elseif kind == "j" then
     return packJobs(id, g, type(rec.jobs) == "table" and rec.jobs or {})
   end
