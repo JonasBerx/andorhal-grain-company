@@ -69,6 +69,7 @@ BookTab.lua
 # H
 QuestData.lua
 Quests.lua
+TalkBox.lua
 QuestWatch.lua
 QuestTab.lua
 

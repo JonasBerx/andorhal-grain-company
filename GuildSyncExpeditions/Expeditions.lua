@@ -36,7 +36,8 @@ local CHANCE_FIELDS = { "success", "wound", "death", "perma", "broken", "lost" }
 local BAND_FIELDS = { "perma", "dead", "failw", "fail", "succw", "succ" }
 local STATE_AFTER = { succ = "idle", fail = "idle", succw = "rest", failw = "rest", dead = "dead" }
 local WINS = { succ = true, succw = true }
-local CUE = { find = 31578, good = 878, bad = 847 }
+-- talkOpen and talkClose: the quest list sounds the game plays as its talk window opens and closes (TalkBox.lua).
+local CUE = { find = 31578, good = 878, bad = 847, talkOpen = 875, talkClose = 876 }
 local TOAST_ICON = "Interface\\Icons\\INV_Misc_Map_01"
 
 local function whole(v, lo, hi)

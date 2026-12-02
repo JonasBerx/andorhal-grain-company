@@ -54,7 +54,7 @@ local M = GuildSync and GuildSync.RegisterModule({
       "UnitRace", "UnitSex", "UnitIsDead", "C_QuestLog.IsQuestFlaggedCompleted",
       "C_Map.GetMapArtLayerTextures", "C_Map.GetMapArtLayers", "C_Map.GetMapRectOnMap",
       "C_MapExplorationInfo.GetExploredMapTextures", "PlaySound", "C_Sound.PlaySound",
-      "InCombatLockdown" } },
+      "InCombatLockdown", "UnitIsInInteractRange", "SetPortraitTexture", "C_XMLUtil.GetTemplateInfo" } },
   events = { "ZONE_CHANGED_NEW_AREA", "MAIL_SHOW", "MAIL_SEND_INFO_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_FAILED",
     "MAIL_CLOSED", "PARTY_KILL", "PLAYER_TARGET_CHANGED", "GOSSIP_SHOW", "QUEST_GREETING", "MERCHANT_SHOW" },
   onEvent = function(event, ...) walk(ns.OnProbeEvent, ns.EventHooks, event, ...) end,

@@ -10,8 +10,11 @@ local Plain = GuildSync.Compat.Plain
 local D = ns.QuestData
 
 local TICK = 10 -- seconds between position re-reads while a place writ on this map waits
+-- A talk writ's npc targeted within the game's own interact range (UnitIsInInteractRange: where a right-click would
+-- talk to it, a few yards) opens the talk box; its button finishes the writ. Not every npc has a talk window.
+local RECHECK = 1 -- seconds between range re-reads while a talk writ's npc is the target
 
-local ticking = false
+local ticking, nearing = false, false
 
 local function eachOpen(kind, fn)
   -- A game event must not create a saved part.
@@ -86,11 +89,33 @@ local function onKill(killer, victim)
   end)
 end
 
-local function onTalk()
-  local npc = creatureId(M.Compat.call("UnitGUID", "npc"))
-  if not npc then return end
+-- The first open talk writ the target's npc completes, or nil.
+local function talkWrit()
+  local npc = creatureId(M.Compat.call("UnitGUID", "target"))
+  if not npc then return nil end
+  local found
   eachOpen("talk", function(w)
-    if lists(w, npc) then ns.FinishWrit(w.id) end
+    if not found and lists(w, npc) then found = w end
+  end)
+  return found
+end
+
+-- Shows the talk box (TalkBox.lua) while the writ's npc is targeted within range, hides it otherwise; true while that
+-- npc stays the target, so the range is read again.
+local function checkTalk()
+  local w = talkWrit()
+  local near = w and M.Compat.call("UnitIsInInteractRange", "target") == true
+  ns.ShowTalk(near and w or nil)
+  return w ~= nil
+end
+
+local function watchTalk()
+  if not checkTalk() or nearing then return end
+  nearing = true
+  M.After(RECHECK, function()
+    nearing = false -- first, so a throw below cannot end the loop for the session
+    if M.Demo() then return end
+    watchTalk()
   end)
 end
 
@@ -107,8 +132,8 @@ ns.EventHooks[#ns.EventHooks + 1] = function(event, ...)
     watchPlaces()
   elseif event == "PARTY_KILL" then
     onKill(...)
-  elseif event == "GOSSIP_SHOW" or event == "MERCHANT_SHOW" then
-    onTalk()
+  elseif event == "PLAYER_TARGET_CHANGED" then
+    watchTalk()
   elseif event == "MAIL_SHOW" then
     onMail()
   end

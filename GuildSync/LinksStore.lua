@@ -23,6 +23,8 @@ local parsed = {}     -- key -> { body, rec }: parsed bodies, session only
 local guildKey        -- "<guild>-<realm>" from this session's last rosterRead with a guild name
 local full = false    -- a full rosterRead has run for guildKey this session
 local own = {}        -- the own-key set from the last full read: key -> guid (each key once)
+local gen = 0         -- bumped by every write to the records or the own-key set: the read cache's stamp (#175)
+local function touch() gen = gen + 1 end
 
 -- ---------- saved data ----------
 
@@ -63,6 +65,7 @@ local function records()
       if not had or newer(r.rev, r.hash, had.rev, had.hash) then g.records[k] = r end
     end
     memory = {}
+    touch()
   end
   return g.records
 end
@@ -139,6 +142,7 @@ function store.stamp(key, rev, hash)
   local r = list[key] or {}
   list[key] = r
   r.rev, r.hash = rev, hash
+  touch()
 end
 function store.isOwn(key) return key ~= nil and key == Comm.MyKey() end
 function store.build(key)
@@ -163,6 +167,7 @@ function store.merge(msg, t)
   else
     return false
   end
+  touch()
   changed()
   return true
 end
@@ -284,6 +289,7 @@ local function sendOwn(g)
   r = r or {}
   r.body, r.newer, r.held = body, nil, nil
   list[me] = r
+  touch()
   Comm.Sync.Changed(DOMAIN, me, serverNow())
   return true
 end
@@ -293,6 +299,7 @@ end
 -- nothing is written or sent (never db.guild's old name). A partial read changes nothing (R1); a full one sets
 -- the own-key set, prunes the records of members who left, restamps and sends the own record.
 local function onRosterRead(partial)
+  touch()
   local name, realm = ns.Compat.GuildInfo()
   if not name then return end
   realm = realm or ns.Compat.Player().realm
@@ -367,17 +374,34 @@ local function parsedRecords()
   return recs
 end
 
--- Store.Person(key) -> Links.PersonOf's answer (keys) for key over the held records and the roster, or nil.
-function Store.Person(key)
-  return Links.PersonOf(key, parsedRecords(), levels(), mine())
+-- The roster map, the parsed records and Links.Prepare's record map, built once per change (#175: Games asks Person
+-- once per board row). Rebuilt when a write bumped gen, a roster read replaced db.guild.members, or the records table
+-- in use changed (the saved one replaced, or memory moved in).
+local cache = {}
+local function current()
+  local db = ns.SavedDB()
+  local g = db and type(db.guild) == "table" and db.guild or nil
+  local members = g and g.members
+  local src = readRecords()
+  if cache.gen ~= gen or cache.members ~= members or cache.src ~= src then
+    local lv, recs = levels(), parsedRecords()
+    cache = { gen = gen, members = members, src = src, levels = lv, recs = recs, prep = Links.Prepare(recs, lv) }
+  end
+  return cache
 end
 
--- Store.Persons(keyList) -> { [key] = Store.Person(key) }, levels: the records, roster and own characters read once
--- for the whole list (Search.lua, f6242), and the roster read (Store.Levels' shape).
+-- Store.Person(key) -> Links.PersonOf's answer (keys) for key over the held records and the roster, or nil.
+function Store.Person(key)
+  local c = current()
+  return Links.PersonOf(key, c.recs, c.levels, mine(), c.prep)
+end
+
+-- Store.Persons(keyList) -> { [key] = Store.Person(key) }, levels: the answers for the list (Search.lua, f6242), and
+-- the roster read (Store.Levels' shape; the cached table, read only).
 function Store.Persons(keyList)
-  local recs, lv, me, out = parsedRecords(), levels(), mine(), {}
-  for _, key in ipairs(keyList) do out[key] = Links.PersonOf(key, recs, lv, me) end
-  return out, lv
+  local c, me, out = current(), mine(), {}
+  for _, key in ipairs(keyList) do out[key] = Links.PersonOf(key, c.recs, c.levels, me, c.prep) end
+  return out, c.levels
 end
 
 -- Store.Levels() -> { [key] = { name, level, class } }: the viewer's roster as the rules read it (a fresh table).

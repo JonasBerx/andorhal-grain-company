@@ -472,9 +472,11 @@ local function personOf(nameOrKey)
   local S = linksStore()
   if type(nameOrKey) ~= "string" or not S then return nil end
   local key = ns.Comm.Wire.Key(nameOrKey)
-  local p = key and S.Person(key)
+  if not key then return nil end
+  local persons, lv = S.Persons({ key }) -- the store's cached roster read, not a fresh one per call (#175)
+  local p = persons[key]
   if type(p) ~= "table" then return nil end
-  return personRows(p, S.Levels())
+  return personRows(p, lv)
 end
 
 -- Hub-only (Search.lua, f6242): { [key] = Comm.Person's answer } for a list of keys, the store read once for all.

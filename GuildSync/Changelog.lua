@@ -8,6 +8,15 @@
 local ADDON, ns = ...
 
 ns.CHANGELOG = {
+  { version = "0.21.1", lines = {}, addons = {
+    { folder = "GuildSyncExpeditions", lines = {
+      "Talk writs open a talk box when you target the npc up close; pick the reply to finish the writ. Npcs with no talk window can now be finished too.",
+      "Goodbye or the box's X keeps it closed until you step away or change target.",
+    } },
+    { folder = "GuildSyncGames", lines = {
+      "Games no longer stops with \"script ran too long\" errors while the guild is online.",
+    } },
+  } },
   { version = "0.21.0", lines = {}, addons = {
     { folder = "GuildSyncRaids", lines = {
       "Officers can share a raid night's loot with the other officers: \"Share with officers\" on the Loot tab.",

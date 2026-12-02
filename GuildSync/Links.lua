@@ -81,26 +81,9 @@ local function alone(key)
   return { key = key, main = key, chars = { key }, unconfirmed = {} }
 end
 
--- PersonOf(key, recs, levels, mine) -> nil | { key, main = key, chars = { sorted keys }, unconfirmed = { sorted keys } }
---   recs:   { [key] = rec } as Parse gives them (list order is not relied on).
---   levels: the viewer's roster, { [key] = { name, level, class } }; keys not in it are dropped first (gate A).
---   mine:   nil | { keys = { [key] = true }, hidden = { [key] = true }, pick = key|nil }, this account's characters.
--- nil when key is not on the roster. Comm.Person (Api.lua) turns the keys into rows and orders them.
-function Links.PersonOf(key, recs, levels, mine)
-  if type(key) ~= "string" or type(levels) ~= "table" or levels[key] == nil then return nil end
-
-  -- Own account: the records are not consulted.
-  if type(mine) == "table" then
-    if type(mine.hidden) == "table" and mine.hidden[key] then return alone(key) end
-    if type(mine.keys) == "table" and mine.keys[key] then
-      local set = {}
-      for k in pairs(mine.keys) do
-        if levels[k] ~= nil and not (type(mine.hidden) == "table" and mine.hidden[k]) then set[k] = true end
-      end
-      return { key = key, main = mainOf(set, mine.pick, levels), chars = sortedKeys(set), unconfirmed = {} }
-    end
-  end
-
+-- Prepare(recs, levels) -> the record map PersonOf reads (roster filter and supersession), the same for every key over
+-- the same recs and levels: LinksStore builds it once per change and passes it to PersonOf (#175).
+function Links.Prepare(recs, levels)
   -- Roster filter: records of off-roster keys are not consulted; off-roster keys leave every list and pick.
   local R = {}
   for k, r in pairs(type(recs) == "table" and recs or {}) do
@@ -126,6 +109,33 @@ function Links.PersonOf(key, recs, levels, mine)
       end
     end
   end
+
+  return { R = R, superseded = superseded }
+end
+
+-- PersonOf(key, recs, levels, mine, prep) -> nil | { key, main = key, chars = { sorted keys }, unconfirmed = { sorted keys } }
+--   recs:   { [key] = rec } as Parse gives them (list order is not relied on).
+--   levels: the viewer's roster, { [key] = { name, level, class } }; keys not in it are dropped first (gate A).
+--   mine:   nil | { keys = { [key] = true }, hidden = { [key] = true }, pick = key|nil }, this account's characters.
+--   prep:   nil | Prepare(recs, levels) for these recs and levels (built here when nil).
+-- nil when key is not on the roster. Comm.Person (Api.lua) turns the keys into rows and orders them.
+function Links.PersonOf(key, recs, levels, mine, prep)
+  if type(key) ~= "string" or type(levels) ~= "table" or levels[key] == nil then return nil end
+
+  -- Own account: the records are not consulted.
+  if type(mine) == "table" then
+    if type(mine.hidden) == "table" and mine.hidden[key] then return alone(key) end
+    if type(mine.keys) == "table" and mine.keys[key] then
+      local set = {}
+      for k in pairs(mine.keys) do
+        if levels[k] ~= nil and not (type(mine.hidden) == "table" and mine.hidden[k]) then set[k] = true end
+      end
+      return { key = key, main = mainOf(set, mine.pick, levels), chars = sortedKeys(set), unconfirmed = {} }
+    end
+  end
+
+  local P = prep or Links.Prepare(recs, levels)
+  local R, superseded = P.R, P.superseded
 
   local own = R[key]
   if not own or superseded[key] then return alone(key) end

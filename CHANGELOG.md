@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.21.1
+
+### Expeditions
+
+- Talk writs open a talk box when you target the npc up close; pick the reply to finish the writ. Npcs with no talk window can now be finished too.
+- Goodbye or the box's X keeps it closed until you step away or change target.
+
+### Games
+
+- Games no longer stops with "script ran too long" errors while the guild is online.
+
 ## 0.21.0
 
 ### Raids
