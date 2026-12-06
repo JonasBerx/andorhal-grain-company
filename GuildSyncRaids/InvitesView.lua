@@ -147,6 +147,23 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
     end)
     py = py + 26
   end
+  -- #186: the promote list (a menu of checkboxes) and Re-form raid (Promote.lua, InviteReform.lua)
+  if type(ns.PromoteCandidates) == "function" and type(ns.ReformClick) == "function" then
+    local assistants
+    assistants = d.button("Assistants", 10, py, 110, function()
+      K.Menu(assistants, function(_, root)
+        root:CreateTitle("Promoted to assistant when they join")
+        for _, name in ipairs(ns.PromoteCandidates(st)) do
+          root:CreateCheckbox(noPipes(name), ns.IsPromoted, ns.TogglePromote, name)
+        end
+      end)
+    end)
+    d.button("Re-form raid", 124, py, 110, function()
+      local line = ns.ReformClick()
+      if line then d.say(line) end
+    end)
+    py = py + 26
+  end
   -- the sections
   local title = noPipes(ev.title)
   local SIGNED, ROSTER = invitedWords(title, true), invitedWords(title, false)
@@ -191,7 +208,7 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
       py = py + 17
     end
     d.colour(f, d.rowOf(D.rows or {}, w.name), w.class)
-    if marker then d.marker(f, marker) end
+    if w.nochar then d.noChar(f) elseif marker then d.marker(f, marker) end -- #197: a Discord-only sign-up's tag
   end
   local function pick(list, test)
     local out = {}

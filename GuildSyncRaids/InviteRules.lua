@@ -2,7 +2,8 @@ local _, ns = ...
 if not ns.M then return end
 -- InviteRules.lua: ticket 57 (stages 1, 4). The invite lists' rules, pure: who is wanted tonight (from the linked
 -- roster or the sign-ups), how that compares with the group, the summary line, the plan's input and the missing
--- list. No client call, no state; Tools.lua feeds it the group reads and acts on the answer.
+-- list. No client call, no state; Tools.lua feeds it the group reads and acts on the answer. #186 adds the promote
+-- list's pick (PromoteWanted, for Promote.lua) and Re-form raid's steps (ReformStep, for InviteReform.lua).
 
 local INVITE_PENDING = 60
 local INVITE_KINDS = { primary = true, late = true }
@@ -323,6 +324,40 @@ local function KeywordWord(arg)
   return string.lower(w)
 end
 
+-- ---------- #186: the promote list and Re-form raid (pure) ----------
+
+-- raid { { name, key, ranked, online } } (ranked: plain true for the leader or an assistant, false for neither, nil
+-- unknown), list { [key] = name }, me -> the rows to promote: on the list, plainly neither, online, not me.
+local function PromoteWanted(raid, list, me)
+  local out = {}
+  for _, r in ipairs(raid or {}) do
+    if r.key ~= nil and r.key ~= me and list[r.key] and r.ranked == false and r.online ~= false then
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
+
+local REFORM_MAX, ALONE_SEATS = 120, 4
+
+-- The re-form's next step. s = { names, sent = { [name] = true }, converted, started, out } (out: the old group may
+-- still stand), g = { kind = "raid" | "party" | nil, leader, now } -> { kind = "wait" } | { kind = "invite", names } |
+-- { kind = "convert" } | { kind = "done" } | { kind = "stop", why = "late" | "leader" }.
+local function ReformStep(s, g)
+  if g.now - s.started > REFORM_MAX then return { kind = "stop", why = "late" } end
+  if s.out then return { kind = "wait" } end
+  if g.kind and not g.leader then return { kind = "stop", why = "leader" } end
+  local unsent = {}
+  for _, name in ipairs(s.names) do if not s.sent[name] then unsent[#unsent + 1] = name end end
+  if #unsent == 0 then return { kind = "done" } end
+  if g.kind == "raid" then return { kind = "invite", names = unsent } end
+  if g.kind == "party" then return s.converted and { kind = "wait" } or { kind = "convert" } end
+  if next(s.sent) then return { kind = "wait" } end -- alone with invites out: wait for the first to join
+  local first = {}
+  for i = 1, math.min(ALONE_SEATS, #unsent) do first[i] = unsent[i] end
+  return { kind = "invite", names = first }
+end
+
 ns.InviteRules = { Wanted = Wanted, Compare = Compare, Line = Line, AsSignups = AsSignups, MissingText = MissingText,
   SortPlan = SortPlan, RESULT_STRINGS = RESULT_STRINGS, MatchResult = MatchResult, KeywordMatch = KeywordMatch,
-  KeywordWord = KeywordWord }
+  KeywordWord = KeywordWord, PromoteWanted = PromoteWanted, ReformStep = ReformStep, REFORM_MAX = REFORM_MAX }

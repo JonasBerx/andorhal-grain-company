@@ -1,9 +1,11 @@
 -- GuildSyncBank model: the numbers, the record keys and the month, shared by every later file. Pure: no client call.
 --   ns.LIMITS               caps and time bounds (seconds, counts, bytes)
 --   ns.DOMAIN               key family -> the domain it syncs on (Store.lua registers the four domains)
---   ns.Key(family, n, author) -> key      "q07~anya dusk", "b1~anya dusk", "x~borin ash", "anya dusk" (family "m")
+--   ns.Key(family, n, author) -> key      "q07~anya dusk", "g1~anya dusk", "x~borin ash", "anya dusk" (family "m")
 --   ns.ParseKey(key) -> family, n, author a key with no "~" is a member key: "m", nil, key
 --   ns.CAPS                 records per author per key family (the n range)
+-- d177 (#194): the stock is the guild bank's only. The bag (b) and bank tab (k) families are gone: their keys are
+-- valid on no domain, so a record of them from an older client is refused.
 --   ns.ValidKey(domain, key) -> bool      a canonical key of a family that syncs on that domain (plan section 2)
 --   ns.Month(t) -> "YYYY-MM"              in UTC, whatever the client's time zone
 --   ns.Money(copper) -> text              "-1g 23s 45c", "5s 20c", "0c"; "?" for what is not a whole number (d1095)
@@ -19,14 +21,13 @@ ns.LIMITS = {
   pledgesMax = 30, sendsMax = 30,                -- own pledges and sends Rules.prune keeps (d780)
   future = 300,                                  -- a time at most this far ahead of now is accepted (AC9)
   debounce = 60,                                 -- seconds between scans of the own record
-  ledgerMax = 40, ledgerDays = 30,               -- j entries the writer keeps, and for how long (d1072)
-  otherWindow = 600, ledgerDebounce = 300,       -- an o entry amended this long; seconds between j writes (d1076, d1086)
-  postage = 30,                                  -- copper per attached item (up to 12) a send may cost (d1084, f6395)
+  ledgerDebounce = 300,                          -- seconds between j (guild gold) writes (d1086)
   minimum = 10000, minItems = 40, minClearDays = 14, -- n: the largest minimum, items per bank character, tombstone days
   maxBankChars = 6,                              -- smallest floor(200 / keys per bank character) over the domains (d1091)
+  oldTabDays = 2,                                -- a guild bank tab scanned longer ago is marked "(old)" (#195 part 2)
 }
 
-ns.DOMAIN = { b = "bank", k = "bank", g = "bank", t = "bank", j = "bank", n = "bank", q = "bank_q", l = "bank_a",
+ns.DOMAIN = { g = "bank", t = "bank", j = "bank", n = "bank", q = "bank_q", l = "bank_a",
   a = "bank_a", x = "bank_a", m = "bank_m" }
 
 local SEP = "~"
@@ -46,7 +47,7 @@ function ns.ParseKey(key)
 end
 
 -- Records per author per family (plan d772): the n range of each key family. x is one record with no n.
-ns.CAPS = { b = 2, k = 6, g = 8, t = 8, j = 1, n = 1, q = 30, l = 6, a = 6, x = 1 }
+ns.CAPS = { g = 8, t = 8, j = 1, n = 1, q = 30, l = 6, a = 6, x = 1 }
 
 -- ValidKey(domain, key) -> true | false   (plan section 2) the key is canonical (Key(ParseKey(key)) == key), at most
 -- 64 bytes, its family belongs to the domain with n in range (x and m carry no n), and its author is 1-48 bytes with

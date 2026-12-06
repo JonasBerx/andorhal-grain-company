@@ -5,7 +5,7 @@
 --   ns.Store.IsOwn(key) -> bool                the key's author part == GuildSync.Comm.MyKey(); never roster-gated (f5328)
 --   ns.Store.Put(key, body, now) -> true | nil, why   own keys only; "roster" while MyKey has no row; Clean on every
 --                                              write; a real change is saved and published; an emptied body is kept
---   ns.Store.Mine() -> { [ownKey] = copy of body }   b1, l1, t1 and a1 hold their whole family (d772)
+--   ns.Store.Mine() -> { [ownKey] = copy of body }   l1, t1 and a1 hold their whole family (d772)
 --   ns.Store.Fit(family, author, body) -> { body1, ... } | nil, "full"
 --   ns.Store.SaveMine(own, now) -> changedKeys | nil, "full" | "tfull" | "held" | "fullroster" | "catchup"
 --   ns.Store.FreeSlot(view, now) -> n | nil    an empty own q slot, else the lowest closed long enough ago
@@ -26,9 +26,10 @@ ns.Sync = Sync
 local KINDS = { round = "H", digest = "D", ask = "R", record = "P" }
 local DOMAINS = { "bank", "bank_q", "bank_a", "bank_m" }
 local OFFICER = { bank = true, bank_q = true, bank_a = true } -- P rule officer; bank_m is copy
-local MERGED = { b = true, l = true, t = true, a = true }       -- families Mine() joins into n = 1 (d772)
--- families only a bank character writes (d777, AC5); x (any officer) and m (any member) are not among them
-local BANK_FAMILY = { b = true, k = true, g = true, t = true, q = true, l = true, a = true, j = true, n = true }
+local MERGED = { l = true, t = true, a = true }                 -- families Mine() joins into n = 1 (d772)
+-- families only a character with banker powers writes (d777, AC5, d176);
+-- x (any officer) and m (any member) are not among them
+local BANK_FAMILY = { g = true, t = true, q = true, l = true, a = true, j = true, n = true }
 local LISTS = { "receipts", "unpledges", "unsends" }
 local REFUSED_MAX = 500
 local REFRESH_DELAY = 0.5
@@ -70,6 +71,12 @@ local function whole()
 end
 
 local function ranksReady() return ns.Ranks ~= nil and ns.Ranks.State() == "ready" end
+
+-- A bank-family key whose author may not write it, once rank names are known (d777, d1092, d176).
+local function notBank(family, author)
+  if not (BANK_FAMILY[family] and ranksReady()) then return false end
+  return not ns.Ranks.HasPowers(author)
+end
 
 local function domainRecords(domain)
   local records = ns.DB().records
@@ -171,16 +178,7 @@ end
 -- Adds body (one record of family) into the joined body `into`.
 local function join(family, into, body)
   if type(body) ~= "table" then return end
-  if family == "b" then
-    for k, v in pairs(body) do
-      if k == "items" and type(v) == "table" then
-        into.items = into.items or {}
-        for id, n in pairs(v) do if into.items[id] == nil then into.items[id] = n end end
-      elseif into[k] == nil then
-        into[k] = copy(v)
-      end
-    end
-  elseif family == "t" then
+  if family == "t" then
     for member, e in pairs(body) do if into[member] == nil then into[member] = copy(e) end end
   elseif family == "l" then
     for name, list in pairs(body) do
@@ -219,15 +217,11 @@ function Store.Mine()
   return own
 end
 
--- The units of a merged family's body in Fit's total order (d772): items by id, totals by member, list entries by
--- at then encoded text.
+-- The units of a merged family's body in Fit's total order (d772): totals by member, list entries by at then encoded
+-- text.
 local function units(family, body, skeleton)
   local list = {}
-  if family == "b" then
-    for k, v in pairs(body) do if k ~= "items" then skeleton[k] = copy(v) end end
-    for id, n in pairs(type(body.items) == "table" and body.items or {}) do list[#list + 1] = { k = id, v = n } end
-    table.sort(list, function(x, y) return order(x.k, y.k) end)
-  elseif family == "t" then
+  if family == "t" then
     for member, e in pairs(body) do list[#list + 1] = { k = member, v = e } end
     table.sort(list, function(x, y) return order(x.k, y.k) end)
   else
@@ -270,26 +264,20 @@ function Store.Fit(family, author, body)
   local pieces, piece, used, count = {}, nil, 0, 0
   local function open(first)
     piece = first and copy(skeleton) or {}
-    if family == "b" then
-      piece.items = {}
-      piece.scanned = skeleton.scanned -- every b piece carries its scan time (f5283); money stays in the first
-    end
     used, count = #ns.Codec.Encode(piece), 0
     pieces[#pieces + 1] = piece
   end
   open(true)
   for _, u in ipairs(list) do
     local cost
-    if family == "b" or family == "t" then
+    if family == "t" then
       cost = #ns.Codec.Encode({ [u.k] = u.v }) - 2 + 1
     else
       cost = #u.text + 6 -- "#<index>=" and a comma
       if u.into and not piece[u.into] then cost = cost + #u.into + 5 end
     end
     if count > 0 and used + cost > room then open(false) end
-    if family == "b" then
-      piece.items[u.k] = u.v
-    elseif family == "t" then
+    if family == "t" then
       piece[u.k] = u.v
     elseif u.into then
       piece[u.into] = piece[u.into] or {}
@@ -505,7 +493,7 @@ local function check(domain, msg, t)
   if badBy(by) then return fail() end
   if GuildSync.Comm.Key(by) ~= author then return fail() end
   if not GuildSync.Comm.Member(author) then return fail() end
-  if BANK_FAMILY[family] and ranksReady() and not ns.Ranks.IsBankChar(author) then return fail() end -- notbank
+  if notBank(family, author) then return fail() end
   local text = msg.body
   if type(text) ~= "string" then return fail() end
   local body = ns.Codec.Decode(text)
@@ -539,9 +527,8 @@ end
 -- One line per accepted record of an officer domain, by key family; q by its body, l by its newest entry. nil (the
 -- hub's default line) for a body that does not decode.
 
-local SAID = { b = "Scanned the bags", k = "Scanned the bank", g = "Scanned the guild bank",
-  t = "Updated the contributions", j = "Updated the gold ledger", n = "Changed the stock minimums",
-  x = "Cancelled a requisition", a = "Answered a request" }
+local SAID = { g = "Scanned the guild bank", t = "Updated the contributions", j = "Read the guild bank gold",
+  n = "Changed the stock minimums", x = "Cancelled a requisition", a = "Answered a request" }
 -- in a fixed order, so entries with the same time always give the same line
 local LEDGER = { { "receipts", "Confirmed a delivery" }, { "unsends", "Cancelled a send" }, { "unpledges", "Removed a pledge" } }
 
@@ -704,7 +691,7 @@ local function stashPut(F, msg, from)
   for _, x in ipairs(e.copies) do if x == c then return true end end -- a new copy was kept
 end
 
--- d784: an own-keyed P on an officer domain, before M.Sync.Handle. b, k and g go to the session set; l, t, a and q
+-- d784: an own-keyed P on an officer domain, before M.Sync.Handle. g goes to the session set; l, t, a and q
 -- are stashed (family started empty, rev <= t, no own write of it yet), refused, or refuted (Put {} and the hub mints
 -- above the foreign rev). After my first own write in an empty-start family a held key goes to the hub's own path and
 -- an unheld slot is refuted without took (f5318, f5319).
@@ -716,7 +703,7 @@ local function ownArrival(domain, msg, from, t)
   if badBy(msg.by) or GuildSync.Comm.Key(msg.by) ~= mine or not rev then
     return refuse(msg.key, msg.rev, msg.hash)
   end
-  if F == "b" or F == "k" or F == "g" then
+  if F == "g" then
     if not held(msg.key) then
       unheld[F] = unheld[F] or {}
       local new = not unheld[F][msg.key]
@@ -798,8 +785,8 @@ local function newHandle(domain)
     if not ns.ValidKey(domain, msg.key) then return refuse(msg.key, msg.rev, msg.hash) end
     local family, _, author = ns.ParseKey(msg.key)
     if OFFICER[domain] and not GuildSync.Comm.IsOfficer(author) then return refuse(msg.key, msg.rev, msg.hash) end
-    -- d1092: a bank-family key by an author who is not a bank character never reaches the hub's counters either
-    if BANK_FAMILY[family] and ranksReady() and not ns.Ranks.IsBankChar(author) then
+    -- d1092: a bank-family key by an author who may not write it (notBank) never reaches the hub's counters either
+    if notBank(family, author) then
       return refuse(msg.key, msg.rev, msg.hash)
     end
     local drop, took
@@ -968,15 +955,14 @@ local function mintOwn(now)
   end
 end
 
--- d777: off-roster authors' records go; once rank names are known, so do bank-family records of authors who are not
--- bank characters (x is kept).
+-- d777: off-roster authors' records go; once rank names are known, so do bank-family records of authors who may not
+-- write them (notBank; x is kept).
 local function prune(rows)
-  local bankRule = ranksReady()
   local removed = false
   for _, byKey in pairs(ns.DB().records) do
     for key in pairs(byKey) do
       local family, _, author = ns.ParseKey(key)
-      if not rows[author] or (bankRule and BANK_FAMILY[family] and not ns.Ranks.IsBankChar(author)) then
+      if not rows[author] or notBank(family, author) then
         byKey[key] = nil
         removed = true
       end

@@ -236,7 +236,7 @@ end
 local ITEM_MAX = 2147483647
 local DAY = 86400
 local CAP = { requests = 10, pledges = 30, sends = 30, list = 200, answers = 200, x = 25, items = 400, totals = 500,
-  ledger = 40, mins = 40 }
+  mins = 40 }
 
 -- A refusal carries a fixed why (a table, so a stray error is told apart and never shown).
 local function fail(why) error({ why = why }) end
@@ -328,12 +328,11 @@ local function scan(b)
     items = capMap(b.items, CAP.items, function(id) int(id, 1, ITEM_MAX, "item") end,
       function(count) return int(count, 1, 1e6, "count") or fail("count") end)
   end
-  return { scanned = time(b.scanned), money = int(b.money, 0, 1e12, "money"), tab = int(b.tab, 1, 16, "tab"),
-    items = items }
+  return { scanned = time(b.scanned), tab = int(b.tab, 1, 16, "tab"), items = items }
 end
 
 local CLEAN = {}
-CLEAN.b, CLEAN.k, CLEAN.g = scan, scan, scan
+CLEAN.g = scan
 
 function CLEAN.q(b)
   local L = ns.LIMITS
@@ -401,20 +400,12 @@ function CLEAN.m(b)
   return out
 end
 
--- j: the gold ledger (d1072, d1074, d1089). A future entry or an e over CAP.ledger refuses the body; an unknown k is
--- kept (Derive reads it as o); w is stripped and cut to 48 encoded bytes.
+-- j: the guild gold read (d1087). d177 (#194): a character's own money (money) and its ledger (e) are refused, so an
+-- older client's j1 that carries them is never stored or relayed.
 function CLEAN.j(b)
   if next(b) == nil then return {} end
-  local e = tbl(b.e, "e")
-  if e and #e > CAP.ledger then fail("e") end
-  return { scanned = time(b.scanned) or fail("time"), money = int(b.money, 0, 1e12, "money") or fail("money"),
-    guild = int(b.guild, 0, 1e12, "money"), guildAt = time(b.guildAt), e = e and capList(e, CAP.ledger, function(x)
-      local d = int(x.d, -1e12, 1e12, "d")
-      if not d or d == 0 then fail("d") end
-      if type(x.k) ~= "string" or not x.k:find("^%l%l?%l?%l?$") then fail("k") end
-      local w = str(x.w, 48, "w")
-      return { t = time(x.t) or fail("time"), d = d, k = x.k, w = w and noteCap(w, 48) }
-    end) }
+  if b.money ~= nil or b.e ~= nil then fail("money") end
+  return { scanned = time(b.scanned) or fail("time"), guild = int(b.guild, 0, 1e12, "money"), guildAt = time(b.guildAt) }
 end
 
 -- n: minimums by item id (d1073, d1074, d1089). An entry in the future is dropped; any r is stored as 1.

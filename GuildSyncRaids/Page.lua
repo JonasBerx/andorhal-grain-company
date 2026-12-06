@@ -7,7 +7,10 @@ if not ns.M then return end
 -- Every cell from the string or another player goes through ns.Escape before SetText (API.md GuildSync.Escape).
 -- Owner cards (raid suite F1, plan Task 4): a file later in the TOC sets ns.Cards[name] = { build, draw, officers };
 -- ns.ShowCard(name) puts that card's own K.Card host in the right column (made on its first show), and the header's
--- "My wish list" (wish) and "All notes" (notes, officers) buttons toggle it. build and draw each run under M.Safe.
+-- "My wish list" (wish), "All notes" (notes, officers), "Attendance" (attendance, officers, #181) and "Inspect"
+-- (inspect, #187) buttons toggle it. build and draw each run under M.Safe. An entry's may (#187; a function asked under
+-- M.Safe) must answer exactly true for the card to show; while the roster is not ready such a card is held like an
+-- officers card.
 -- An entry's wide (wave 4; true, or a function asked at every draw) gives its card the page's whole width while it
 -- is or answers true: the raid list hides and draw gets a copy of the layout with viewW = L.wideW and wide = true.
 
@@ -220,6 +223,10 @@ local function cardFor(name)
   local entry = name ~= nil and ns.Cards[name]
   if not entry then return nil end
   if entry.officers and not ns.IsOfficer(ns.MyKey()) then return nil end
+  if type(entry.may) == "function" then
+    local good, v = M.Safe(entry.may)
+    if not (good and v == true) then return nil end
+  end
   return entry
 end
 
@@ -354,6 +361,10 @@ function ns.BuildPage(page)
   ui.wish:SetScript("OnClick", function() M.Safe(toggle, "wish") end)
   ui.notes = K.Button(page, "All notes", 110)
   ui.notes:SetScript("OnClick", function() M.Safe(toggle, "notes") end)
+  ui.attendance = K.Button(page, "Attendance", 100)
+  ui.attendance:SetScript("OnClick", function() M.Safe(toggle, "attendance") end)
+  ui.inspect = K.Button(page, "Inspect", 90)
+  ui.inspect:SetScript("OnClick", function() M.Safe(toggle, "inspect") end)
   ui.waiting = ns.Label(page, T.disable)
   ui.waiting:SetPoint("TOPRIGHT", -2, -4)
   ui.waiting:SetText(WAITING)
@@ -403,15 +414,19 @@ function ns.RefreshPage(page)
   -- A stale card name (its entry gone, or an officers card for a non-officer) is dropped. While the roster is not
   -- ready ns.IsOfficer cannot be trusted, so an officers card is held (hidden, its name kept) instead (o75).
   local named = S.card ~= nil and ns.Cards[S.card]
-  local hold = (named and named.officers and not ready) and true or false
+  local hold = (named and (named.officers or named.may) and not ready) and true or false
   local entry
   if not hold then entry = cardFor(S.card) end
   if not entry and not hold then S.card = nil end
-  -- The header buttons from the right: Load raid data (fixed at TOPRIGHT -2, 0), All notes, My wish list, 6 px apart.
+  -- The header buttons from the right: Load raid data (fixed at TOPRIGHT -2, 0), Attendance, Inspect, All notes,
+  -- My wish list, 6 px apart. Inspect shows for the leader, an assistant or an officer (ns.MayEdit) once the roster is
+  -- ready.
   local loadOn = (ready and officer) and true or false
   local prev = loadOn and ui.load or nil
   local left
-  for _, b in ipairs({ { ui.notes, ready and officer and ns.Cards.notes }, { ui.wish, ready and ns.Cards.wish } }) do
+  for _, b in ipairs({ { ui.attendance, ready and officer and ns.Cards.attendance },
+    { ui.inspect, ready and ns.Cards.inspect and ns.MayEdit() },
+    { ui.notes, ready and officer and ns.Cards.notes }, { ui.wish, ready and ns.Cards.wish } }) do
     local on = b[2] and true or false
     b[1]:SetShown(on)
     if on then

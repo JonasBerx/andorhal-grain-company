@@ -11,6 +11,7 @@ Decode.lua
 Codec.lua
 Rules.lua
 PullRules.lua
+AttendanceRules.lua
 ReadyData.lua
 ReadyRules.lua
 RosterRules.lua
@@ -21,6 +22,7 @@ RollRules.lua
 NotesCodec.lua
 NotesRules.lua
 InviteRules.lua
+InspectRules.lua
 Store.lua
 Pulls.lua
 Ready.lua
@@ -34,11 +36,13 @@ SessionWire.lua
 LootPolicy.lua
 NotesStore.lua
 LootShare.lua
+Inspect.lua
 Page.lua
 RaidList.lua
 RaidView.lua
 Signups.lua
 PullsView.lua
+AttendanceView.lua
 ReadyView.lua
 GroupsView.lua
 RosterEdit.lua
@@ -51,6 +55,11 @@ RollPopup.lua
 NotesView.lua
 JobCard.lua
 InvitesView.lua
+InspectView.lua
 Paste.lua
 Tools.lua
+TimerRules.lua
+Timer.lua
+Promote.lua
+InviteReform.lua
 Search.lua

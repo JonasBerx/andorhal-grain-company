@@ -71,14 +71,9 @@ function ns.SearchFind(text)
   end)
   for _, s in ipairs(stock) do
     if #rows >= CAP then break end
-    -- holders by amount desc, then name, as the Contents tile's line
-    local hl = {}
-    for h, n in pairs(s.it.by) do
-      hl[#hl + 1] = { name = h == ns.Derive.GUILD and "Guild bank" or nameOf(data, h), n = n }
-    end
-    table.sort(hl, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.name < b.name end)
+    -- the guild bank is the one holder (d177), as the Contents tile's line
     local parts = { s.it.total .. " in stock" }
-    for _, x in ipairs(hl) do parts[#parts + 1] = x.name .. " " .. x.n end
+    for _, n in pairs(s.it.by) do parts[#parts + 1] = "Guild bank " .. n end
     rows[#rows + 1] = { text = s.name, icon = s.icon, detail = table.concat(parts, DOT), open = openStock(s.name) }
   end
   return rows

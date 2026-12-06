@@ -21,7 +21,7 @@ local CATS = ns.ReadyRules.CATS
 local LABEL = { flask = "Flask", elixir = "Elixirs", food = "Food", world = "World buffs" }
 local HEADS = { "Name", "Flask", "Elixirs", "Food", "World", "Fire res" }
 local COLW = { 44, 50, 40, 44, 50 } -- Flask, Elixirs, Food, World, Fire res; the name column takes the rest
-local NO_ANSWER = "no answer (offline, or without the Raids addon)"
+local NO_ANSWER = "no answer (offline or out of range)"
 local ROLE_WHY = ns.Text.LEADS
 local NOBODY_WHY = "Nobody is missing anything."
 local HOLD_WHY = "You asked a moment ago: wait a few seconds."
@@ -30,6 +30,7 @@ local NOTE = "Sent only at your raid leader's ready check, out of combat, over t
 local CHECK_SIDE = "Reads your own buffs again; sends nothing."
 local DEMO_LINE = "demo: nothing happens here (demo data)"
 local HIDES = { combat = "combat", secret = "the game hides your buffs here" }
+local SCAN_WHY = { combat = "combat", secret = "the game hides auras here" } -- st.scanWhy (#178)
 
 local lastAsk -- when Ask again last asked, this session only (f17)
 
@@ -67,7 +68,12 @@ end
 -- The state the tab draws: the demo state while demo is on, else the module's.
 local function current()
   local d = demo()
-  if d then return type(d.ready) == "table" and d.ready or {}, true end
+  if d then
+    local r = type(d.ready) == "table" and d.ready or {}
+    -- d174: in combat the demo shows the variant where the leader's raid scan could not run
+    if type(r.combat) == "table" and call("InCombatLockdown") == true then r = r.combat end
+    return r, true
+  end
   return ns.ReadyState(), false
 end
 
@@ -279,8 +285,12 @@ local function drawRows(V, st, rows, opts, mark, cw)
       cell(r.cells[3], xs[3], COLW[2], n("elixir") > 0 and tostring(n("elixir")) or "no", tint("elixir"))
       cell(r.cells[4], xs[4], COLW[3], n("food") > 0 and "yes" or "no", tint("food"))
       cell(r.cells[5], xs[5], COLW[4], tostring(n("world")), tint("world"))
-      local fire = tonumber(rep.fire) or 0
-      cell(r.cells[6], xs[6], COLW[5], tostring(fire), (mark > 0 and fire >= mark) and GREEN or ns.GREY)
+      local fire = tonumber(rep.fire)
+      if row.scanned or not fire then -- read from the raid (#178): no fire resistance, so no mark
+        cell(r.cells[6], xs[6], COLW[5], "?", ns.GREY)
+      else
+        cell(r.cells[6], xs[6], COLW[5], tostring(fire), (mark > 0 and fire >= mark) and GREEN or ns.GREY)
+      end
     end
   end
   for i = #rows + 1, #V.rows do V.rows[i]:Hide() end
@@ -311,6 +321,8 @@ local function drawLeader(V, st, isDemo, IW, barRel)
       local drop = st.dropped and tonumber(st.dropped.roster) or 0
       text = text .. ": " .. ns.ReadyRules.CountLine(counts)
         .. (drop > 0 and (", " .. drop .. " not on the roster") or "") .. "."
+      -- the leader's raid scan could not run (#178): only addon answers count
+      if st.scanWhy then text = text .. " Raid buffs not read (" .. esc(SCAN_WHY[st.scanWhy] or st.scanWhy) .. ")." end
     end
   end
   y = place(V.head, 4, y, IW - 8, text) + 4

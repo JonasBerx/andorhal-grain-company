@@ -845,8 +845,10 @@ end
 -- player when an officer, else by the first made-up sign-up (f6713), one row per primary or late sign-up.
 -- The answered rows cycle through four made-up reads (ReadyData ids):
 -- no flask with fire res 112, no food, everything with fire res 100, no world buffs; the last two rows did not
--- answer. heard is the number of answered rows; the fire res mark is 100. own is the player's made-up read. Built in
--- memory only; nothing is read from the client's buffs, nothing is sent.
+-- answer, and the three before them were read from the raid (#178's leader scan, d174: scanned, no fire). heard is
+-- the number of answered rows; the fire res mark is 100. own is the player's made-up read. combat is the variant the
+-- Ready tab draws while the player is in combat (d174): the scan could not run, so the scanned rows have no answer and
+-- the head line says why. Built in memory only; nothing is read from the client's buffs, nothing is sent.
 local DEMO_READS = {
   { flask = {}, elixir = { 17538 }, food = { 1248422 }, world = { 22888, 15366 }, fire = 112 },
   { flask = { 17626 }, elixir = { 17538, 17539 }, food = {}, world = { 22888 }, fire = 64 },
@@ -870,10 +872,21 @@ local function demoReady(ev, t)
     if i <= #signed - 2 then
       local r = DEMO_READS[(i - 1) % #DEMO_READS + 1]
       row.report = { flask = r.flask, elixir = r.elixir, food = r.food, world = r.world, fire = r.fire }
+      if i > #signed - 5 then row.report.fire, row.scanned = nil, true end
       ready.heard = ready.heard + 1
     end
     ready.rows[i] = row
   end
+  local combat = {}
+  for k, v in pairs(ready) do combat[k] = v end
+  combat.scanWhy, combat.rows = "combat", {}
+  for i, row in ipairs(ready.rows) do
+    local copyRow = {}
+    for k, v in pairs(row) do copyRow[k] = v end
+    if row.scanned then copyRow.report, copyRow.scanned = nil, nil end
+    combat.rows[i] = copyRow
+  end
+  ready.combat = combat
   return ready
 end
 

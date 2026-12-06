@@ -1,7 +1,8 @@
 -- GuildSyncBank: the guild bank as a GuildSync module (bank/brief.md; UI slice o314, sync run t42).
 -- This first file registers the module and holds the seams every later file uses:
 --   ns.DB()              GuildSyncBankDB, read at call time (never at file load: the client sets saved variables
---                        after the files ran), created when nil; a file below v2 loses its records (d778)
+--                        after the files ran), created when nil; a file below v2 loses its records (d778); a file
+--                        below v3 loses its bag and bank tab records and every j record with own money (d177)
 --   ns.Listen(event, fn) fn(event, ...) under M.Safe on each client event below, and on the pseudo-event "login"
 --   ns.Source()          state, isDemo: the live records, or what ns.Demo.Build returned while /gsync demo is on
 -- Later files (Store, Derive, Rules, Ranks, ... Page) fill in ns; selftest, status, the page and demo reach them lazily,
@@ -10,11 +11,9 @@
 
 local _, ns = ...
 
-local EVENTS = { "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "BANK_TABS_CHANGED", "BANKFRAME_OPENED",
-  "BANKFRAME_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_MONEY",
-  "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_MONEY", "MAIL_SHOW",
-  "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "ITEM_DATA_LOAD_RESULT", "MERCHANT_SHOW", "MERCHANT_CLOSED", "MAIL_SEND_SUCCESS",
-  "MAIL_FAILED", "SECURE_TRANSFER_CANCEL", "PLAYER_LOGOUT" }
+local EVENTS = { "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_MONEY",
+  "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
+  "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "ITEM_DATA_LOAD_RESULT", "PLAYER_LOGOUT" }
 
 local listeners = {} -- event (or "login") -> { fn, ... }
 local M, Key         -- set right after the guard
@@ -51,9 +50,7 @@ M = GuildSync and GuildSync.RegisterModule({
   -- An API 8-11 hub keeps the module without the officer hooks.
   needs = (tonumber(GuildSync and GuildSync.API) or 0) >= 12 and 12 or 8,
   apis = {
-    "GetServerTime", "GetMoney",
-    "C_Container.GetContainerNumSlots", "C_Container.GetContainerItemInfo",
-    "C_Bank.CanViewBank", "C_Bank.FetchPurchasedBankTabIDs",
+    "GetServerTime",
     "C_Item.GetItemInfo", "C_Item.GetItemIconByID", "C_Item.IsItemDataCachedByID",
     "C_Club.GetGuildClubId", "C_Club.GetClubMembers", "C_Club.GetMemberInfo", "C_Club.GetMemberInfoForSelf",
     optional = {
@@ -73,8 +70,6 @@ M = GuildSync and GuildSync.RegisterModule({
       "GetInboxItemLink", -- undocumented, beta check
       "ChatFrameUtil.InsertLink", -- undocumented, beta check
       "ChatEdit_InsertLink", -- undocumented, beta check
-      "SendMail", -- undocumented, beta check
-      "GetSendMailMoney", -- undocumented, beta check
       "C_Item.GetItemInfoInstant", -- documented
     },
   },
@@ -117,13 +112,27 @@ for _, e in ipairs(EVENTS) do KNOWN[e] = true end
 function ns.DB()
   local db = GuildSyncBankDB
   if type(db) ~= "table" then
-    db = { v = 2 }
+    db = { v = 3 }
     GuildSyncBankDB = db
   end
   -- d778: a file older than v2 (no wire text or hash) loses its records; ranks, settings and hidden stay
   if type(db.v) ~= "number" or db.v < 2 then
     db.records = {}
     db.v = 2
+  end
+  -- d177 (#194): the stock is the guild bank's only; b and k entries (rev-only stamps too) and a j body with own money
+  -- or ledger entries leave, so nothing of a character's own is shown or served again
+  if db.v < 3 then
+    local bank = type(db.records) == "table" and db.records.bank
+    for key, rec in pairs(type(bank) == "table" and bank or {}) do
+      local family = type(key) == "string" and key:match("^(%a)%d*~")
+      local body = type(rec) == "table" and rec.body
+      if family == "b" or family == "k"
+          or (family == "j" and type(body) == "table" and (body.money ~= nil or body.e ~= nil)) then
+        bank[key] = nil
+      end
+    end
+    db.v = 3
   end
   for _, f in ipairs({ "records", "ranks", "settings" }) do
     if type(db[f]) ~= "table" then db[f] = {} end

@@ -76,6 +76,27 @@ local function resetPools(P)
   end
 end
 
+-- #197: a Discord-only sign-up's grey tag after the name fs, with a hover naming the two link commands. The hover
+-- never holds the Discord name; nothing goes to chat.
+local NOCHAR = "(no character linked)"
+local NOCHAR_TIP = "The member types /char claim Name in Discord, or an officer types /char assign @user Name."
+local NOCHAR_ROOM = 54 -- the tag is about 120 px; a marker's 66 px gap before the role text is widened by this
+
+-- The tag's hover (GameTooltip through the hub's compat call).
+local function tipShow(self)
+  local tip = M.Compat.Tooltip()
+  if not tip then return end
+  tip:SetOwner(self, "ANCHOR_RIGHT")
+  tip:SetText("No character linked")
+  tip:AddLine(NOCHAR_TIP, C.grey[1], C.grey[2], C.grey[3], true)
+  tip:Show()
+end
+
+local function tipHide()
+  local tip = M.Compat.Tooltip()
+  if tip then tip:Hide() end
+end
+
 local function rowButton(parent)
   local b = K.Button(parent, "")
   b:SetScript("OnClick", function(self) if self.gsClick then M.Safe(self.gsClick) end end)
@@ -120,9 +141,16 @@ function ns.BuildSignups(card)
       return t
     end,
     buttons = function() return rowButton(child) end,
+    hovers = function()
+      local h = CreateFrame("Frame", nil, child)
+      h:EnableMouse(true)
+      h:SetScript("OnEnter", function(self) M.Safe(tipShow, self) end)
+      h:SetScript("OnLeave", tipHide)
+      return h
+    end,
   }
   P.pools = { heads = { n = 0 }, names = { n = 0 }, markers = { n = 0 }, roles = { n = 0 }, icons = { n = 0 },
-    buttons = { n = 0 } }
+    buttons = { n = 0 }, hovers = { n = 0 } }
   -- the officer's bar
   P.barDiv = K.Divider(body)
   P.result = ns.Label(body, T.highlightSmall)
@@ -178,13 +206,27 @@ local function roleText(P, D, role, x, y)
   rf:SetText(esc(role))
 end
 
--- One sign-up line (or a No answer line with role nil): icon, name, marker when the name has a roster row, role.
+local function noCharTag(P, fs)
+  local m = take(P, "markers")
+  m:ClearAllPoints()
+  m:SetPoint("LEFT", fs, "RIGHT", 4, 0)
+  m:SetText(NOCHAR)
+  local h = take(P, "hovers")
+  h:ClearAllPoints()
+  h:SetAllPoints(m)
+  return m
+end
+
+-- One sign-up line (or a No answer line with role nil): icon, name, marker when the name has a roster row, role;
+-- with no character (#197) the no-character tag, the name narrowed to leave it room.
 local function signupLine(P, rows, py, D, text, class, role, character)
   if role then icon(P, role, py) end
-  local f = nameText(P, text, py + 2, D.nameW)
+  local f = nameText(P, text, py + 2, character and D.nameW or (D.nameW - NOCHAR_ROOM))
   local r = rowOf(rows, character)
   colour(f, r, class)
-  if r then
+  if not character then
+    noCharTag(P, f)
+  elseif r then
     local m = take(P, "markers")
     m:ClearAllPoints()
     m:SetPoint("LEFT", f, "RIGHT", 4, 0)
@@ -221,6 +263,7 @@ local function drawHelpers(P)
       m:SetText(text)
       return m
     end,
+    noChar = function(fs) return noCharTag(P, fs) end,
     icon = function(role, py) icon(P, role, py) end,
     role = function(D, role, x, py) roleText(P, D, role, x, py) end,
     colour = colour,

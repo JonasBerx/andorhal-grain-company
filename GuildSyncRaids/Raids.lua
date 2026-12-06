@@ -103,13 +103,20 @@ local M = GuildSync and GuildSync.RegisterModule({
     "C_Item.RequestLoadItemDataByID", "GetNumLootItems", "GetLootSlotLink", "GetRaidRosterInfo", "GetNumGroupMembers",
     "IsInRaid", "C_PartyInfo.CanInvite", "C_PartyInfo.AllowedToDoPartyConversion", "hooksecurefunc",
     "C_Item.IsItemDataCachedByID", "C_Item.GetItemIconByID", "C_Item.DoesItemExistByID", "UnitIsConnected",
-    "C_ChatInfo.SendChatMessage", "C_RestrictedActions.IsAddOnRestrictionActive", "C_Item.GetItemQualityColor",
+    "UnitIsVisible", "C_ChatInfo.SendChatMessage", "C_RestrictedActions.IsAddOnRestrictionActive", "C_Item.GetItemQualityColor",
     "RandomRoll", "C_Item.GetItemCount", "C_Item.IsEquippedItem", "GetInstanceInfo", "SetRaidSubgroup",
     "SwapRaidSubgroup",
     -- wave 4: the roster editor's drag (56), the loot history (59), the wish lists' tooltip line (58), handing an
     -- item over under master loot (60)
     "IsMouseButtonDown", "C_LootHistory.GetSortedInfoForDrop", "TooltipDataProcessor.AddTooltipPostCall",
-    "GiveMasterLoot", "GetMasterLootCandidate", "C_PartyInfo.GetLootMethod" } },
+    "GiveMasterLoot", "GetMasterLootCandidate", "C_PartyInfo.GetLootMethod",
+    -- #180: the pull countdown (the game's own) and combat logging in raid instances
+    "C_PartyInfo.DoCountdown", "LoggingCombat",
+    -- #187: the inspect's own read (worn items, talent points per group)
+    "GetInventoryItemLink", "C_ClassTalents.GetActiveConfigID", "C_Traits.GetConfigInfo",
+    "C_Traits.GetGroupDisplayInfoByTreeID", "C_Traits.GetGroupCurrencyInfo",
+    -- #186: the promote list and Re-form raid
+    "C_PartyInfo.PromoteToAssistant", "C_PartyInfo.UninviteUnit" } },
   -- The invite batch, the ready check's Options, the roll session's (60), the job card's (61), the keyword invites'
   -- (57) and the wish lists' (58). get reads the SavedVariable directly and writes nothing (it may run before the files
   -- ran); set goes through ns.SetBatch, ns.SetReadyOption, ns.SetSessionOption, ns.SetCardOption, ns.SetInviteOption
@@ -187,6 +194,12 @@ local M = GuildSync and GuildSync.RegisterModule({
     S.Checkbox("wishtip", "Raids: wish lists in item tooltips", false, function() return saved("wish", "tip") end,
       setWish("tip"), "An item's tooltip says how many wish lists want it. Never in combat. Takes effect at once when"
         .. " switched on; switched off, the line stops at once.")
+    -- #180 (Pulls.lua): combat logging follows raid instances
+    S.Checkbox("combatlog", "Raids: combat log in raid instances", true,
+      function() return saved("combatLog", "auto") end,
+      function(v) if ns.SetCombatLogOption then ns.SetCombatLogOption(v) end end,
+      "Combat logging turns on when you enter a raid instance and off when you leave, unless you switched it yourself"
+        .. " with /combatlog.")
   end,
 })
 if not M then return end
@@ -297,6 +310,10 @@ function ns.Slash(rest)
     ns.ReserveSlash(arg)
   elseif cmd == "keyword" and ns.KeywordSlash then
     ns.KeywordSlash(arg)
+  elseif cmd == "pull" and ns.PullSlash then
+    ns.PullSlash(arg)
+  elseif (cmd == "break" or cmd == "timer") and ns.TimerSlash then
+    ns.TimerSlash(cmd, arg)
   else
     -- loot, roll, sr and keyword are named only while their owner's delegate is there (a word with none prints this
     -- line)
@@ -309,6 +326,8 @@ function ns.Slash(rest)
     if ns.RollSlash then help = help .. "; /gsraids roll opens the loot window" end
     if ns.ReserveSlash then help = help .. "; /gsraids sr lists your reserves" end
     if ns.KeywordSlash then help = help .. "; /gsraids keyword <word> sets the invite keyword" end
+    if ns.PullUsage then help = help .. "; " .. ns.PullUsage end
+    if ns.TimerUsage then help = help .. "; " .. ns.TimerUsage end
     say(help)
   end
 end

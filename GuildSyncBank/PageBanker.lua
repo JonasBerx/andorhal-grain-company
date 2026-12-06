@@ -1,8 +1,8 @@
 -- GuildSyncBank page, the Banker and Contributions tabs (bank/brief.md I19, E13, G17, H18, I21, J23; bank/cards.md
--- C7, C8; t58 V1, V3, V4). Appends three ns.TABS entries after Page.lua's four:
---   { id = "banker", label = "Banker", build, refresh, shown }      shown for a bank character (always under demo)
+-- C7, C8; t58 V3, V4). Appends two ns.TABS entries after Page.lua's four (#195 3c: Banker last; the guild gold sits on
+-- the Guild bank tab's scan line since #195 1, so there is no Gold tab):
 --   { id = "contributions", label = "Contributions", build, refresh, shown }   shown for everyone
---   { id = "gold", label = "Gold", build, refresh, shown }               shown for everyone (d1082: last)
+--   { id = "banker", label = "Banker", build, refresh, shown }      shown with banker powers (d176; always under demo)
 -- ns.Banker.Prefill(item, wanted) fills New requisition at the next Banker refresh (d1096).
 -- Both tabs draw with ns.Cards (Cards.lua) on the hub's M.Kit: New requisition is a Cards.FormCard in the list's form,
 -- the mail line sits under the Pending sends header, and the Contributions header is four M.Kit.ColumnHeader buttons
@@ -342,15 +342,16 @@ local function refreshBanker(frame, data)
     if not q.answer then
       local name, icon, quality = itemOf(q.item)
       local note = (q.note ~= nil and q.note ~= "") and E(q.note) or "no note"
+      -- d181: every character with banker powers (the only ones who see this tab) may fulfil or decline
+      local buttons = {
+        { "Fulfilled", function() act("fulfil", { member = q.member, at = q.at }) end, 80 },
+        { "Decline", function(card)
+          if act("decline", { member = q.member, at = q.at, reason = card.box:GetText() or "" }) then card.box:SetText("") end
+        end, 72 } }
       asks[#asks + 1] = { kind = "strip", key = "r:" .. q.member .. "@" .. tostring(q.at), item = q.item, icon = icon, count = q.count,
         title = nameOf(data, q.member), itemName = name, itemQuality = quality, when = Cards.Ago(now, q.at),
-        sub = { q.count .. " " .. name .. " · " .. note },
-        strip = { box = 150, hint = "Decline reason", buttons = {
-          { "Fulfilled", function() act("fulfil", { member = q.member, at = q.at }) end, 80 },
-          { "Decline", function(card)
-            if act("decline", { member = q.member, at = q.at, reason = card.box:GetText() or "" }) then card.box:SetText("") end
-          end, 72 },
-        } } }
+        sub = { q.count .. " " .. name .. " · " .. note, ns.Page.StockLine(view, q.item) },
+        strip = { box = 150, hint = "Decline reason", buttons = buttons } }
     end
   end
   section(ui, "Requests", asks)
@@ -421,205 +422,7 @@ local function refreshContrib(frame, data)
   Cards.End(ui.list)
 end
 
--- ---------- Gold ----------
-
--- V1 (mock ledger-1): the total, the disclaimer (d1093), the holder cards three to a row (each bank character, then the
--- guild bank), then the newest ENTRIES_MAX entries under five M.Kit.ColumnHeader heads, one row of five cells each
--- (d1081, d1095). The tab lays itself out on the list's scroll child (as Contributions builds its header), not through
--- Cards.lua's two-column groups.
-local ENTRIES_MAX = 50
-local DISCLAIMER = "Entries are what each bank character's addon recorded; the game does not check them."
-local KINDS = {
-  m = { "Mail in", "Mail out" }, g = { "Guild bank withdrawal", "Guild bank deposit" },
-  v = { "Vendor sale", "Vendor spend" }, o = { "Other gain", "Other spend" },
-  s = { "Change while the addon was off", "Change while the addon was off" },
-}
-local HOLDER_H, HOLDER_GAP, ROW_H, HEAD_H, ENTRY_H, ENTRY_GAP, MONEY_W = 56, 10, 22, 19, 26, 4, 100
-local GAIN, LOSS, GOLD_C = { 0.2, 0.75, 0.25 }, { 0.9, 0.25, 0.25 }, { 1, 0.82, 0 } -- the Amount, the holder money
-local COLS = { { "When", 120 }, { "Holder", 140 }, { "Amount", 110 }, { "What" }, { "After", 110 } } -- What takes the rest
-
--- the five cells of an entry: date, holder, signed money, what, balance after
-local function entryCells(data, e)
-  local kind = KINDS[e.k] or KINDS.o
-  local what = kind[e.d > 0 and 1 or 2]
-  if e.k == "m" and e.w then what = what .. (e.d > 0 and " from " or " to ") .. E(e.w) end
-  return { date("%Y-%m-%d %H:%M", e.t), nameOf(data, e.holder), (e.d > 0 and "+" or "") .. ns.Money(e.d), what,
-    ns.Money(e.after) }
-end
-
--- the x and width of each column at list width w
-local function columns(w)
-  local fixed = 0
-  for _, col in ipairs(COLS) do fixed = fixed + (col[2] or 0) end
-  local out, x = {}, 0
-  for i, col in ipairs(COLS) do
-    local cw = col[2] or math.max(40, w - fixed)
-    out[i] = { x = x, w = cw }
-    x = x + cw
-  end
-  return out
-end
-
-local function header(list)
-  local h = M.Kit.SectionHeader(list, ns.Cards.LIST_W, "")
-  if h then return h, h.label end
-  local fs = list:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  fs:SetJustifyH("LEFT")
-  return fs, fs
-end
-
-local function buildGold(frame)
-  local Cards, K = ns.Cards, M.Kit
-  local ui = { list = Cards.List(frame, 0), holders = {}, rows = {} }
-  uis[frame] = ui
-  local list = ui.list.list
-  ui.top, ui.topLabel = header(list)
-  ui.disc = line(list, 0, 0)
-  ui.disc:SetText(DISCLAIMER)
-  ui.unread = line(list, 0, 0)
-  ui.unread:SetText("Guild bank gold: not read yet.")
-  ui.recent, ui.recentLabel = header(list)
-  ui.empty = line(list, 0, 0)
-  ui.empty:SetText("No gold entries yet.")
-  ui.head = CreateFrame("Frame", nil, list)
-  ui.head:SetHeight(HEAD_H)
-  ui.heads = {}
-  for i, col in ipairs(COLS) do ui.heads[i] = K.ColumnHeader(ui.head, col[1]) end
-end
-
-local function holderCard(ui, i)
-  local card = ui.holders[i]
-  if card then return card end
-  local list = ui.list.list
-  card = M.Kit.Card(list, 200, HOLDER_H) or CreateFrame("Frame", nil, list)
-  card.cardKind = "holder"
-  card.title = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  card.title:SetJustifyH("LEFT")
-  card.title:SetWordWrap(false)
-  card.title:SetPoint("TOPLEFT", card, "TOPLEFT", ns.Cards.PAD_L, -8)
-  card.title:SetPoint("TOPRIGHT", card, "TOPRIGHT", -ns.Cards.PAD_R, -8)
-  -- the money on its own line in gold, the age at that line's right (mock ledger-1)
-  card.money = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  card.money:SetJustifyH("LEFT")
-  card.money:SetWordWrap(false)
-  card.money:SetTextColor(GOLD_C[1], GOLD_C[2], GOLD_C[3])
-  card.money:SetPoint("TOPLEFT", card, "TOPLEFT", ns.Cards.PAD_L, -30)
-  card.money:SetWidth(MONEY_W)
-  card.age = line(card, 31, ns.Cards.PAD_L + MONEY_W + ns.Cards.GAP)
-  card.age:SetJustifyH("RIGHT")
-  ui.holders[i] = card
-  return card
-end
-
-local function entryRow(ui, i)
-  local row = ui.rows[i]
-  if row then return row end
-  -- a row card as the mock's: date grey, Amount green or red (set per entry), After right-aligned
-  row = M.Kit.Card(ui.list.list, 200, ENTRY_H) or CreateFrame("Frame", nil, ui.list.list)
-  row.cardKind = "entry"
-  row:SetHeight(ENTRY_H)
-  row.cells = {}
-  for j = 1, #COLS do
-    local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fs:SetJustifyH(j == #COLS and "RIGHT" or "LEFT")
-    fs:SetWordWrap(false)
-    row.cells[j] = fs
-  end
-  ns.Cards.Grey(row.cells[1])
-  ui.rows[i] = row
-  return row
-end
-
--- put f at y in the list, w wide; answers the y under it
-local function place(ui, f, y, h, w)
-  f:ClearAllPoints()
-  f:SetPoint("TOPLEFT", ui.list.list, "TOPLEFT", 0, -y)
-  f:SetWidth(w)
-  if h then f:SetHeight(h) end
-  f:Show()
-  return y + (h or ROW_H)
-end
-
-local function refreshGold(frame, data)
-  local ui = uis[frame]
-  if not ui then buildGold(frame) ui = uis[frame] end
-  local Cards = ns.Cards
-  local gold, now = data.view.gold or { total = 0, holders = {}, entries = {} }, data.now
-  local w = Cards.Width(ui.list)
-  local list = ui.list.list
-  for _, f in ipairs(ui.holders) do f:Hide() end
-  for _, f in ipairs(ui.rows) do f:Hide() end
-  ui.unread:Hide()
-  ui.empty:Hide()
-  ui.head:Hide()
-
-  ui.topLabel:SetText("Bank gold · " .. ns.Money(gold.total))
-  local y = place(ui, ui.top, 0, 26, w)
-  y = place(ui, ui.disc, y, ROW_H, w) + 6
-
-  -- the holder cards, three to a row: each bank character, then the guild bank
-  local cards = {}
-  for _, h in ipairs(gold.holders) do
-    cards[#cards + 1] = { title = nameOf(data, h.key), money = ns.Money(h.money),
-      age = "updated " .. Cards.Ago(now, h.at) }
-  end
-  local g = gold.guild
-  if g then
-    cards[#cards + 1] = { title = "Guild bank", money = ns.Money(g.money),
-      age = "read " .. Cards.Ago(now, g.at) .. " by " .. nameOf(data, g.by) }
-  end
-  local cardW = math.floor((w - 2 * HOLDER_GAP) / 3)
-  for i, spec in ipairs(cards) do
-    local card = holderCard(ui, i)
-    local col, rowN = (i - 1) % 3, math.floor((i - 1) / 3)
-    card:ClearAllPoints()
-    card:SetPoint("TOPLEFT", list, "TOPLEFT", col * (cardW + HOLDER_GAP), -(y + rowN * (HOLDER_H + HOLDER_GAP)))
-    card:SetSize(cardW, HOLDER_H)
-    card.title:SetText(spec.title)
-    card.money:SetText(spec.money)
-    card.age:SetText(spec.age)
-    card:Show()
-  end
-  if #cards > 0 then y = y + math.ceil(#cards / 3) * (HOLDER_H + HOLDER_GAP) end
-  if not g then y = place(ui, ui.unread, y, ROW_H, w) end
-
-  -- the newest entries, one row of five cells each under the column heads
-  local entries = gold.entries
-  local n = math.min(ENTRIES_MAX, #entries)
-  ui.recentLabel:SetText("Recent entries · " .. n)
-  y = place(ui, ui.recent, y + 6, 26, w)
-  local cols = columns(w)
-  if n == 0 then
-    y = place(ui, ui.empty, y, ROW_H, w)
-  else
-    y = place(ui, ui.head, y, HEAD_H, w) + 4
-    for i, hd in ipairs(ui.heads) do
-      if hd then
-        hd:ClearAllPoints()
-        hd:SetPoint("TOPLEFT", ui.head, "TOPLEFT", cols[i].x, 0)
-        hd:SetWidth(cols[i].w)
-      end
-    end
-    for i = 1, n do
-      local row = entryRow(ui, i)
-      for j, text in ipairs(entryCells(data, entries[i])) do
-        local fs = row.cells[j]
-        fs:ClearAllPoints()
-        fs:SetPoint("TOPLEFT", row, "TOPLEFT", cols[j].x + 8, -6)
-        fs:SetWidth(cols[j].w - 16)
-        fs:SetText(text)
-      end
-      local tone = entries[i].d > 0 and GAIN or LOSS
-      row.cells[3]:SetTextColor(tone[1], tone[2], tone[3])
-      y = place(ui, row, y, ENTRY_H, w) + ENTRY_GAP
-    end
-  end
-  list:SetHeight(math.max(1, y))
-end
-
-ns.TABS[#ns.TABS + 1] = { id = "banker", label = "Banker", build = buildBanker, refresh = refreshBanker,
-  shown = function(data) return data.who.bank == true end }
 ns.TABS[#ns.TABS + 1] = { id = "contributions", label = "Contributions", build = buildContrib,
   refresh = refreshContrib, shown = function() return true end }
-ns.TABS[#ns.TABS + 1] = { id = "gold", label = "Gold", build = buildGold, refresh = refreshGold,
-  shown = function() return true end }
+ns.TABS[#ns.TABS + 1] = { id = "banker", label = "Banker", build = buildBanker, refresh = refreshBanker,
+  shown = function(data) return data.who.powers == true end }

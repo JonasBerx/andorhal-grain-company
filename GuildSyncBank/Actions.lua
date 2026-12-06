@@ -3,7 +3,7 @@
 --   ns.Do(verb, args) -> true | nil, message                       refuses while /gsync demo is on; SaveMine's
 --                                                                  refusals answer V3, V3t and V6 (plan section 9)
 -- Under demo the view, ctx and who come from the demo state (me, roster, bankChars); who may do everything there.
--- Compact (g1) runs once per session, on the first Ranks.OnChange where this character is a bank character and its
+-- Compact (g1) runs once per session, on the first Ranks.OnChange where this character has banker powers and its
 -- own key is settled (MyKey has a roster row: Store.IsOwn is not roster-gated, f5328); before the roster read
 -- Store.Put refuses anyway (R3), so there is no login hook.
 
@@ -31,6 +31,7 @@ local function demoCtx(state, now)
   return {
     now = now, me = state.me, roster = roster,
     isBankChar = function(key) return bank[key] == true end,
+    hasPowers = function(key) return bank[key] == true end,
     isOfficer = function(key) return bank[key] == true or (roster[key] and roster[key].officer == true) or false end,
     keyOf = GuildSync.Comm.Key,
     limits = ns.LIMITS,
@@ -47,7 +48,7 @@ function ns.Data(now, live)
   if isDemo then
     state = state or {}
     local ctx = demoCtx(state, now)
-    return { view = ns.Derive.State(state.records or {}, ctx), who = { key = state.me, bank = true, officer = true },
+    return { view = ns.Derive.State(state.records or {}, ctx), who = { key = state.me, bank = true, powers = true, officer = true },
       ctx = ctx, isDemo = true, now = now, wait = nil }
   end
   local ctx = ns.Ranks.Ctx(now)
@@ -81,7 +82,7 @@ local compacted = false
 ns.Ranks.OnChange(function()
   if compacted or M.Demo() then return end
   local me = GuildSync.Comm.MyKey()
-  if not (settled(me) and ns.Ranks.IsBankChar(me)) then return end
+  if not (settled(me) and ns.Ranks.HasPowers(me)) then return end
   compacted = true
   local now = serverNow()
   local data = ns.Data(now, true)

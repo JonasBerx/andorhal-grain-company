@@ -3,9 +3,10 @@ if not ns.M then return end
 
 -- The ready check (S9 L2, Raids 0.5 Ready): the own read of this character's buffs and fire resistance, on the
 -- game's READY_CHECK and on Check my buffs (ns.ReadyCheckMine), the Options (which categories count as missing, the
--- fire resistance mark) and the memory-only state the Ready tab draws (ns.ReadyState). Only the player's own auras
--- are read, never another unit's (d341). Nothing from READY_CHECK's args is read: its initiator is secret in chat
--- lockdown. While /gsync demo is on nothing is read and the state does not change. Never says anything in chat.
+-- fire resistance mark) and the memory-only state the Ready tab draws (ns.ReadyState). A raider reads only their own
+-- auras (d341); a leader or assistant also reads the raid's unit auras at the check and at Ask again (ns.ReadyScan,
+-- #178, d170), sending nothing. Nothing from READY_CHECK's args is read: its initiator is secret in chat lockdown.
+-- While /gsync demo is on nothing is read and the state does not change. Never says anything in chat.
 
 local M = ns.M
 local Plain = GuildSync.Compat.Plain
@@ -213,10 +214,53 @@ local function report(read, at, leader)
   return why
 end
 
--- A new check (READY_CHECK, Ask again): the leader recorded now, the counts from zero.
+-- A new check (READY_CHECK, Ask again): the leader recorded now, the counts and the raid scan from zero.
 local function newCheck()
   state.checkLeader, state.leaderName = leaderKey()
-  state.heard, state.dropped = 0, noDrops()
+  state.heard, state.dropped, state.scans, state.scanWhy = 0, noDrops(), nil, nil
+end
+
+-- ---------- the leader's raid scan (#178) ----------
+
+-- One raid unit's helpful auras, classified, or nil: all or nothing as in ReadOwn (a secret index, a throw, a
+-- non-table aura or the AURAMAX cap gives nil), and nil for an empty list, since a unit whose auras are not loaded
+-- yet answers none and must not show as missing everything. No fire: UnitResistance reads only the player.
+local function scanUnit(unit)
+  local ids = {}
+  for i = 1, AURAMAX do
+    local okIndex, secret = Try("C_Secrets.ShouldUnitAuraIndexBeSecret", unit, i, "HELPFUL")
+    if not okIndex or secret ~= false then return nil end
+    local okAura, aura = Try("C_UnitAuras.GetAuraDataByIndex", unit, i, "HELPFUL")
+    if not okAura or (aura ~= nil and type(aura) ~= "table") then return nil end
+    if aura == nil then
+      if #ids == 0 then return nil end
+      return ns.ReadyRules.Classify(ids, ns.ReadyData)
+    end
+    local id = Plain(aura.spellId)
+    if type(id) ~= "number" then return nil end
+    ids[#ids + 1] = id
+  end
+  return nil
+end
+
+-- Leader or assistant, in a raid, out of combat, auras not secret, not demo: reads every other raid unit that is
+-- connected and visible into state.scans (GUID -> read). Called only at READY_CHECK and Ask again, never per frame.
+-- When the raid cannot be read, state.scanWhy keeps why ("combat", "secret") for the leader's head line.
+function ns.ReadyScan()
+  if M.Demo() or not inRaid() or not leads("player") then return end
+  if call("InCombatLockdown") ~= false then state.scanWhy = "combat" return end
+  local good, hidden = Try("C_Secrets.ShouldAurasBeSecret")
+  if not good or hidden ~= false then state.scanWhy = "secret" return end
+  state.scanWhy = nil
+  local me, scans = Plain(call("UnitGUID", "player")), {}
+  for _, unit in ipairs(RAID) do
+    local guid = call("UnitExists", unit) == true and Plain(call("UnitGUID", unit)) or nil
+    if type(guid) == "string" and guid ~= me and call("UnitIsConnected", unit) == true
+      and call("UnitIsVisible", unit) == true then
+      scans[guid] = scanUnit(unit)
+    end
+  end
+  state.scans = scans
 end
 
 -- The hub runs unpack first: a refused text counts as bad. ReadyRules.Unpack is looked up at call time; a throw
@@ -274,7 +318,7 @@ local function onAsk(_, from)
 end
 
 -- Ask again (leader or assistant): re-records the leader and askAt (and checkAt from it when no check was seen,
--- f6708), re-reads the own buffs, sends one ask. nil when sent, else why: a shared sentence (ns.Text, ends in ".")
+-- f6708), re-reads the own buffs, scans the raid again (#178), sends one ask. nil when sent, else why: a shared sentence (ns.Text, ends in ".")
 -- shown as it is, or a reason word that ReadyView frames as "Not asked: <why>.".
 function ns.ReadyAsk()
   if M.Demo() then return "demo" end
@@ -284,6 +328,7 @@ function ns.ReadyAsk()
   state.askAt = now()
   if type(state.checkAt) ~= "number" then state.checkAt = state.askAt end
   take("ready")
+  M.Safe(ns.ReadyScan)
   return send({ t = "A", by = ns.MyKey(), at = state.askAt, leader = state.checkLeader }, "user")
 end
 
@@ -298,9 +343,10 @@ function ns.OnReadyEvent(event)
     readRoster()
     local read = take("ready")
     if read and type(state.checkAt) == "number" then report(read, state.checkAt, state.checkLeader) end
+    if state.role == "leader" then M.Safe(ns.ReadyScan) end
   elseif event == "GROUP_ROSTER_UPDATE" then
-    if not inRaid() then -- left the raid: its roster and reports go
-      state.roster, state.reports = nil, nil
+    if not inRaid() then -- left the raid: its roster, reports and scan go
+      state.roster, state.reports, state.scans, state.scanWhy = nil, nil, nil, nil
       return
     end
     if rosterDirty then return end
@@ -316,7 +362,7 @@ end
 function ns.ReadyState()
   local out = copy(state)
   local rows, lost = ns.ReadyRules.Table(state.roster, state.reports, state.checkAt, state.checkLeader,
-    { read = state.own }, Plain(call("UnitGUID", "player")))
+    { read = state.own }, Plain(call("UnitGUID", "player")), state.scans)
   out.rows, out.dropped.roster = copy(rows), lost
   return out
 end
@@ -326,7 +372,7 @@ end
 -- The leading letter of the text (ReadyRules.Kind) decides the routing; with no owner a routed text answers nil (the
 -- hub counts "unpack") and never touches the ready check's drops.
 ns.RaidsR = {}
-local ROUTED = { O = true, W = true, B = true, L = true }
+local ROUTED = { O = true, W = true, B = true, L = true, T = true, I = true }
 
 local function entryOf(kind) return ROUTED[kind] and type(ns.RaidsR) == "table" and ns.RaidsR[kind] or nil end
 
@@ -393,14 +439,14 @@ function pull.stillWanted() return false end
 local okDomain, whyDomain = M.Comm.Register({ id = ID, prefix = "GSync", audience = "guild", owner = "self",
   maxChunks = ns.ReadyRules.DOMAINCHUNKS,
   kinds = { Y = { rule = "put" }, A = { rule = "action" }, O = { rule = "action" }, W = { rule = "action" },
-    B = { rule = "action" }, L = { rule = "action" } },
+    B = { rule = "action" }, L = { rule = "action" }, T = { rule = "action" }, I = { rule = "action" } },
   actions = { A = { actor = "sender", field = "by" }, O = { actor = "sender", field = "by" },
     W = { actor = "sender", field = "by" }, B = { actor = "sender", field = "by" },
-    L = { actor = "sender", field = "by" } },
+    L = { actor = "sender", field = "by" }, T = { actor = "sender", field = "by" }, I = { actor = "sender", field = "by" } },
   -- f2: Y and A stay at MAXCHUNKS on receive, refused "limited" at the first chunk, before assembly
   limit = function(_, kind, _, _, n) return ns.ReadyRules.Within(kind, n) end,
   unpack = unpackDomain,
   handle = { Y = onReport, A = onAsk, O = routedHandle("O"), W = routedHandle("W"), B = routedHandle("B"),
-    L = routedHandle("L") } })
+    L = routedHandle("L"), T = routedHandle("T"), I = routedHandle("I") } })
 if okDomain then okDomain, whyDomain = M.Sync.Pull(ID, pull) end
 if not okDomain then state.domainWhy = tostring(whyDomain) end

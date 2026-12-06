@@ -60,13 +60,12 @@ function Demo.Build(guild, now, keyOf)
   end
   if #keys < 6 then return { records = records, bankChars = bankChars, roster = roster, me = me } end
 
-  -- contents: bags and bank of both bank characters, one guild bank tab on me
-  put("b", 1, 1, now - 10 * 60, { scanned = now - 10 * 60, money = 1234567,
-    items = { [I[1]] = 120, [I[2]] = 60, [I[5]] = 40, [I[13]] = 5 } })
-  put("k", 1, 1, now - 10 * 60, { scanned = now - 10 * 60, items = { [I[3]] = 80, [I[6]] = 20, [I[10]] = 15 } })
-  put("g", 1, 1, now - 2 * HOUR, { scanned = now - 2 * HOUR, items = { [I[4]] = 200, [I[12]] = 10 } })
-  put("b", 1, 2, now - 3 * HOUR, { scanned = now - 3 * HOUR, money = 345678,
-    items = { [I[1]] = 40, [I[8]] = 30, [I[9]] = 4, [I[11]] = 12 } })
+  -- contents: three guild bank tabs, two read by me and one by the other bank character (d177: the guild bank only)
+  put("g", 1, 1, now - 2 * HOUR, { scanned = now - 2 * HOUR, tab = 1, items = { [I[4]] = 200, [I[12]] = 10 } })
+  put("g", 2, 1, now - 2 * HOUR, { scanned = now - 2 * HOUR, tab = 2,
+    items = { [I[1]] = 160, [I[2]] = 60, [I[5]] = 40, [I[13]] = 5, [I[3]] = 80 } })
+  put("g", 3, 2, now - 3 * HOUR, { scanned = now - 3 * HOUR, tab = 3,
+    items = { [I[6]] = 20, [I[10]] = 15, [I[8]] = 30, [I[9]] = 4, [I[11]] = 12 } })
 
   -- requisitions: two open (one with a pledge and a pending send), one filled
   local q1Posted, q2Posted, q3Posted = now - 3 * DAY, now - 2 * DAY, now - 5 * DAY
@@ -103,20 +102,8 @@ function Demo.Build(guild, now, keyOf)
     [keys[6]] = { all = 120 },
   })
 
-  -- gold ledger on both bank characters, oldest first; guild gold on me (money as their bag scans above)
-  put("j", 1, 1, now - 10 * 60, { scanned = now - 10 * 60, money = 1234567,
-    guild = 8765432, guildAt = now - 2 * HOUR, e = {
-      { t = now - 3 * DAY, d = 500000, k = "m", w = names[3] },
-      { t = now - 2 * DAY, d = -200000, k = "g" },
-      { t = now - DAY, d = 35000, k = "v" },
-      { t = now - 6 * HOUR, d = -12000, k = "s" },
-      { t = now - HOUR, d = -150000, k = "m", w = names[4] },
-    } })
-  put("j", 1, 2, now - 3 * HOUR, { scanned = now - 3 * HOUR, money = 345678, e = {
-    { t = now - 2 * DAY, d = 100000, k = "g" },
-    { t = now - DAY, d = -5000, k = "o" },
-    { t = now - 4 * HOUR, d = 20000, k = "m", w = names[5] },
-  } })
+  -- the guild bank's gold, read by me
+  put("j", 1, 1, now - 2 * HOUR, { scanned = now - 2 * HOUR, guild = 8765432, guildAt = now - 2 * HOUR })
 
   -- minimums: 13444, 13446 and 8831 run low; 13444 on both, me's newer entry wins; Dreamfoil (30 held) is a raid
   -- item above its minimum, so Raid night shows low first and then one that is not (f6392)

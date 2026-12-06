@@ -57,6 +57,34 @@ local function redraw()
   M.RefreshPage()
 end
 
+-- #180 combat logging: GuildSyncRaidsDB.combatLog = { auto = false when the option is off, ours = PullRules.CombatLog's
+-- claim }. Saved, so a reload inside the raid still knows what this addon turned on.
+local function logState()
+  local db = ns.DB()
+  if type(db.combatLog) ~= "table" then db.combatLog = {} end
+  return db.combatLog
+end
+
+-- initial: PLAYER_ENTERING_WORLD's isInitialLogin. Assumed (BETA-CHECK-180 steps 4b, 4c): the game's logging does not
+-- outlive a relog or crash, so a claim from before it is dropped (else a logged-off "on" would read as the player's
+-- /combatlog off). If it does outlive one, logging only stays on after the raid: harmless.
+local function combatLog(initial)
+  local s = logState()
+  if initial == true then s.ours = nil end
+  local _, kind = call("IsInInstance")
+  local logging = call("LoggingCombat")
+  local set, ours = PullRules.CombatLog(s.auto ~= false, kind == "raid", logging, s.ours)
+  s.ours = ours
+  if set ~= nil then call("LoggingCombat", set) end
+end
+
+-- The settings row "combatlog". true, or nil and why.
+function ns.SetCombatLogOption(on)
+  if type(on) ~= "boolean" then return nil, "not true or false" end
+  logState().auto = on
+  return true
+end
+
 function ns.OnPullEvent(event, ...)
   -- d1237: demo records nothing (no read, no snapshot, no pull); the fight flag still follows START, END and zoning,
   -- so a fight that ends in demo does not block snapshots after demo off.
@@ -81,6 +109,9 @@ function ns.OnPullEvent(event, ...)
   elseif event == "PLAYER_ENTERING_WORLD" then
     -- R-f4: a new zone drops the held snapshot first, so zoning in demo never carries the old group past demo off
     inEncounter, snap, snapAt = nil, nil, nil
+    -- #180: combat logging follows raid instances (entering or leaving one always shows a loading screen); local to
+    -- this client, nothing recorded, so demo does not stop it
+    combatLog((...))
     if demo then return end
     if inGroupInstance() then snapshot() end
   elseif not demo then -- GROUP_ROSTER_UPDATE, PLAYER_REGEN_ENABLED
@@ -118,4 +149,26 @@ function ns.PullsChat()
     end
   end
   for _, line in ipairs(PullRules.ChatLines(list, 5, ns.When)) do ns.Say("Raids: " .. line) end
+end
+
+-- #180 /gsraids pull [seconds | cancel]: the raid leader or an assistant starts (or cancels) the game's own countdown,
+-- which every raider sees with or without the addon, then says it as a raid warning through ns.SayLine (Chat.lua: sent,
+-- or put in the chat box when the send option is off). A slash or macro is a key press, which SayLine needs.
+local USAGE = "/gsraids pull [1-" .. PullRules.MAXCOUNT .. "] starts the pull countdown (10 s by default);"
+  .. " /gsraids pull cancel stops it"
+ns.PullUsage = USAGE
+
+function ns.PullSlash(arg)
+  local n = PullRules.CountdownArg(arg)
+  if not n then return ns.Say("Raids: " .. USAGE) end
+  local line = n > 0 and ("Pull in " .. n) or "Pull cancelled"
+  -- d174: demo prints the raid warning it would send; nothing starts, nothing is said
+  if M.Demo() then return ns.Say("Raids: demo: would announce " .. line) end
+  if ns.GroupKind() ~= "raid" then return ns.Say("Raids: " .. ns.Text.NO_RAID) end
+  if not ns.Leads("player") then return ns.Say("Raids: " .. ns.Text.LEADS) end
+  local tried, started = M.Compat.Try("C_PartyInfo.DoCountdown", n)
+  if not tried or started == false then
+    return ns.Say("Raids: the game did not start the countdown.")
+  end
+  ns.SayLine("RAID_WARNING", line)
 end

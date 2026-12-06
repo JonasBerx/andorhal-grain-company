@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.22.0
+
+### Raids
+
+- The raid leader's Ready check now also lists raiders without the addon who are missing buffs or consumables, read from the raid's auras. Not read in combat.
+- Combat logging turns on in raid instances and off when you leave (Options, on by default); your own /combatlog is kept.
+- /gsraids pull [seconds] and /gsraids pull cancel: the raid leader or an assistant starts the game's pull countdown with a raid warning.
+- Officers get an Attendance button on the Raids page: nights and pulls per raider from saved boss pulls, with a plain-text export.
+- /gsraids break <minutes> and /gsraids timer <minutes> <name> (leader or assistant): raiders with the addon see a countdown bar. Update to see it.
+- Tonight lists: Assistants promotes the raiders you tick to assistant when they join, while you lead the raid and are out of combat.
+- Re-form raid (leader, asks first) removes everyone else and invites them again, converting to a raid on the way.
+- Inspect button on the Raids page for the leader, assistants and officers: talents, missing enchants, empty slots and gear per raider. Raiders need this version.
+- A sign-up with no linked character shows a grey "(no character linked)" tag; hover it to see how to link one.
+
+### Bank
+
+- Bank now shows only the guild bank: no character's own bags, bank tabs or gold are read, sent or shown. Older saved bag and own-gold records are dropped once.
+- The Gold tab is gone; the guild bank's gold leads the line next to the search box. Everyone in the guild should update.
+- Officers and the Guild Master can scan the guild bank, read the guild gold and use the Banker tab, like the Banker rank.
+- Fulfilled on the Banker tab is open to anyone with banker powers, not only the Banker rank.
+- Tabs: Guild bank first, then Requisitions, Requests, Mine, Contributions and Banker. Bank opens on Guild bank.
+- The Guild bank tab lists items one section per guild bank tab, with its scan age, and (old) after two days. Tiles name the other tabs holding the item.
+- Running low and Raid night are a section of tiles above the tabs; click a tile to post a requisition or show it in search.
+- An open request card says what the guild bank has and in which tab.
+- Typing two letters in the Ask the bank item box suggests items, guild bank items first.
+- Requests shows open requests only; answered ones are a grey log line each, newest first.
+- The guild bank scan now starts when the guild bank window opens in the Forever client.
+- Bank lists use the full page width, tiles show whole item names, and the Requests item hint stays on one line.
+
 ## 0.21.1
 
 ### Expeditions

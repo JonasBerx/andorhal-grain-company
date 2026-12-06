@@ -51,8 +51,7 @@ function Health.SelfTest()
   local data = ns.Data(plain(M.Compat.call("GetServerTime")), true)
   local view = data.view
   local holders, reqs, requests = 0, 0, 0
-  for _ in pairs(view.holders) do holders = holders + 1 end
-  if view.guild then holders = holders + 1 end -- the guild bank is one holder, whoever scanned it
+  if view.guild then holders = holders + 1 end -- the guild bank is the one holder, whoever scanned it (d177)
   for _, r in ipairs(view.reqs) do
     if r.status == "open" then reqs = reqs + 1 end
   end
@@ -64,7 +63,8 @@ function Health.SelfTest()
   local low = type(view.low) == "table" and #view.low or 0
   if low > 0 then parts[#parts + 1] = plural(low, "item") .. " running low" end
   local bankChars = 0
-  for _ in pairs((ns.DB().ranks or {}).bank or {}) do bankChars = bankChars + 1 end
+  -- every character with banker powers writes bank-family keys (d176), so each counts toward the cap
+  for _ in pairs((ns.DB().ranks or {}).powers or {}) do bankChars = bankChars + 1 end
   if bankChars > ns.LIMITS.maxBankChars then
     parts[#parts + 1] = "more than " .. ns.LIMITS.maxBankChars .. " bank characters: some bank records may arrive late"
   end

@@ -18,8 +18,10 @@
 -- a plain frame). Every script handed to the game runs through M.Safe.
 -- Layout: req/strip/plain/filled cards are queued and placed when their group closes (a Section, a Line, a tile or
 -- contrib card, End). A group takes two columns from a list width of TWO_COL_MIN unless one of its strips needs more
--- than a column (StripNeed), so no strip control ever leaves its card. Tiles go four to a row, contrib rows one.
--- Every text line has two horizontal anchors inside its card and does not wrap. Cards never escape text: every string
+-- than a column (StripNeed), so no strip control ever leaves its card. Tiles go as many to a row as TILE_MIN allows
+-- (four at LIST_W, #204), contrib rows one. Every text line has two horizontal anchors inside its card and does not
+-- wrap, but a tile's title: two lines, so a long item name shows whole (#204). A spec's onClick(card) makes the whole
+-- card clickable (#208: a click area over the item button, run under M.Safe). Cards never escape text: every string
 -- in a spec arrives escaped. Restyling the Bank page means changing this file only.
 
 local _, ns = ...
@@ -30,16 +32,17 @@ local K = M.Kit
 local Cards = {}
 ns.Cards = Cards
 
-Cards.H = { req = 116, strip = 92, plain = 56, filled = 80, tile = 52, contrib = 34, header = 26, line = 22 }
+Cards.H = { req = 116, strip = 92, plain = 56, filled = 80, tile = 60, contrib = 34, header = 26, line = 22 }
 Cards.LIST_W = 708 -- the Bank list at the default 900 window (900 - 158 - 8 - 26); Width() before any size
 Cards.TWO_COL_MIN = 560
 Cards.PAD_L, Cards.PAD_R, Cards.GAP, Cards.LABEL_MIN = 12, 10, 6, 40
 
 local H, PAD_L, PAD_R, GAP = Cards.H, Cards.PAD_L, Cards.PAD_R, Cards.GAP
-local COL_GAP, TILE_GAP, CONTRIB_GAP, TILES = 10, 8, 4, 4
+local COL_GAP, TILE_GAP, CONTRIB_GAP, TILE_MIN = 10, 8, 4, 170 -- TILE_MIN: four tiles at LIST_W (#204)
 local ITEM, LINE_H, BUTTON_H, STRIP_H = 37, 14, 22, 32
 local BAR_TOP = 7 -- the StatBar's fill sits 7 below its top: the bar is anchored that much above the line it fills
 local TITLE_Y, SUB_Y, ROW_Y = 7, { 24, 38 }, 10
+local TILE_TITLE_H, TILE_SUB_Y = 28, 40 -- a tile's two-line title, then its line (#204)
 local WHEN_W = 60
 local RANK_W, NAME_W, RIGHT_W = 24, 176, 80
 local NAME_X = PAD_L + RANK_W + 14 -- a contribution row's name starts at 50 (bk-6)
@@ -197,6 +200,7 @@ function Cards.ItemBox(parent, width, hint)
   box:SetAutoFocus(false)
   local ins = box.Instructions
   if type(ins) == "table" and type(ins.SetTextColor) == "function" then colour(ins, GREY) end
+  if type(ins) == "table" and type(ins.SetWordWrap) == "function" then ins:SetWordWrap(false) end -- one line (#204)
   return box
 end
 
@@ -467,6 +471,15 @@ local function makeCard(ui)
   card.buttons = {}
   for i = 1, 3 do card.buttons[i] = CreateFrame("Button", nil, card.strip, "UIPanelButtonTemplate") end
   card:SetScript("OnLeave", function() M.Safe(hideTip) end)
+  -- #208: the click area of a card whose spec has onClick, over the item button; it shows the card's tooltip itself
+  -- because it takes the mouse from the card
+  card.hit = CreateFrame("Button", nil, card)
+  card.hit:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+  card.hit:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, 0)
+  card.hit:SetFrameLevel(card:GetFrameLevel() + 10)
+  card.hit:SetScript("OnEnter", function(self) M.Safe(showTip, card, self) end)
+  card.hit:SetScript("OnLeave", function() M.Safe(hideTip) end)
+  card.hit:Hide()
   return card
 end
 
@@ -558,6 +571,9 @@ local function fill(card, spec)
   local tooltip = spec.tooltip
   card:EnableMouse(tooltip ~= nil)
   card:SetScript("OnEnter", tooltip and function(self) M.Safe(showTip, card, self) end or nil)
+  local onClick = spec.onClick
+  card.hit:SetScript("OnClick", onClick and function() M.Safe(onClick, card) end or nil)
+  card.hit:SetShown(onClick ~= nil)
 
   local titleColour = spec.quiet and QUIET_TITLE or (spec.quality and QUALITY[spec.quality]) or WHITE
 
@@ -630,6 +646,11 @@ local function fill(card, spec)
     showPill(card, false)
   end
   span(card.title, card, TITLE_Y, x0, true, right, false)
+  local tile = kind == "tile" -- #204: a tile's title takes two lines; every other title one
+  card.title:SetWordWrap(tile)
+  card.title:SetMaxLines(tile and 2 or 1)
+  card.title:SetJustifyV("TOP")
+  card.title:SetHeight(tile and TILE_TITLE_H or LINE_H)
   card.title:SetText(spec.title or "")
   colour(card.title, titleColour)
 
@@ -637,7 +658,7 @@ local function fill(card, spec)
   for i = 1, 2 do
     local fs, s = card.sub[i], spec.sub and spec.sub[i]
     if s then
-      span(fs, card, SUB_Y[i], x0, true, -PAD_R, false)
+      span(fs, card, tile and TILE_SUB_Y or SUB_Y[i], x0, true, -PAD_R, false)
       fs:SetText(s)
       fs:Show()
       y = SUB_Y[i] + LINE_H + 4
@@ -654,6 +675,26 @@ local function fill(card, spec)
   end
 end
 
+-- the tile columns at list width w: as many TILE_MIN-wide tiles as fit, TILE_GAP apart (#204), and their width
+local function tileColumns(w)
+  local n = math.max(1, math.floor((w + TILE_GAP) / (TILE_MIN + TILE_GAP)))
+  return n, math.floor((w - (n - 1) * TILE_GAP) / n)
+end
+
+-- f in the tile columns, h tall; a run ends at a Section or a Line (close)
+local function inColumns(ui, f, h)
+  flushGroup(ui)
+  if ui.tileN == 0 then ui.tileTop = ui.y end
+  ui.tileN = ui.tileN + 1
+  local i = ui.tileN
+  local n, tileW = tileColumns(ui.w)
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", ui.list, "TOPLEFT", ((i - 1) % n) * (tileW + TILE_GAP),
+    -(ui.tileTop + math.floor((i - 1) / n) * (h + TILE_GAP)))
+  f:SetSize(tileW, h)
+  ui.y = ui.tileTop + math.ceil(i / n) * (h + TILE_GAP)
+end
+
 function Cards.Card(ui, spec)
   ui.used = ui.used + 1
   local card = ui.cards[ui.used]
@@ -667,16 +708,7 @@ function Cards.Card(ui, spec)
   local gap = ui.headGap
   ui.headGap = nil
   if kind == "tile" then
-    flushGroup(ui)
-    if ui.tileN == 0 then ui.tileTop = ui.y end
-    ui.tileN = ui.tileN + 1
-    local i = ui.tileN
-    local tileW = math.floor((ui.w - (TILES - 1) * TILE_GAP) / TILES)
-    card:ClearAllPoints()
-    card:SetPoint("TOPLEFT", ui.list, "TOPLEFT", ((i - 1) % TILES) * (tileW + TILE_GAP),
-      -(ui.tileTop + math.floor((i - 1) / TILES) * (H.tile + TILE_GAP)))
-    card:SetSize(tileW, H.tile)
-    ui.y = ui.tileTop + math.ceil(i / TILES) * (H.tile + TILE_GAP)
+    inColumns(ui, card, H.tile)
   elseif kind == "contrib" then
     close(ui)
     card:ClearAllPoints()

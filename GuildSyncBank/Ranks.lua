@@ -1,16 +1,19 @@
 -- GuildSyncBank ranks: who is a bank character (brief B4, B5; J22's "waiting for rank names").
 -- A bank character is a roster member whose rank name is BANKER (any case) and who counts as officer under the hub's
--- rule (GuildSync.Comm.IsOfficer). Rank names come from C_Club on the hub's rosterRead, every field through
--- GuildSync.Compat.Plain; this character's own rank from GetMemberInfoForSelf at login and on rosterRead. Never read
+-- rule (GuildSync.Comm.IsOfficer); its own items and gold are never guild stock (d177: only the guild bank is). Banker powers
+-- (d176, #192: guild bank scan, guild gold, the Banker tools) also go to an officer whose rank is named OFFICER (any
+-- case) or who is rank index 0, the Guild Master; every bank character has them. Rank names come from C_Club on the
+-- hub's rosterRead, every field through GuildSync.Compat.Plain; this character's own rank from GetMemberInfoForSelf at login and on rosterRead. Never read
 -- on message arrival. A read in chat lockdown (secret fields) or a partial roster keeps the last map and the saved
 -- set, never an empty set.
--- Saved: GuildSyncBankDB.ranks = { map = { [rankIndex] = name }, bank = { [key] = true } }.
+-- Saved: GuildSyncBankDB.ranks = { map = { [rankIndex] = name }, bank = { [key] = true }, powers = { [key] = true } }.
 
 local _, ns = ...
 if not ns.M then return end
 
 local M = ns.M
 local BANKER = "banker"
+local OFFICER = "officer"
 local Ranks = {}
 ns.Ranks = Ranks
 Ranks.BANKER = BANKER -- the Banker rank name, lower case; Health.lua compares against it
@@ -70,12 +73,16 @@ local function onRosterRead(partial)
     local map = readMap(need)
     if map then db.map = map end
     if type(db.map) == "table" and next(db.map) ~= nil then
-      local bank = {}
+      local bank, powers = {}, {}
       for key, row in pairs(rows) do
         local name = db.map[row.rankIndex]
-        if type(name) == "string" and name:lower() == BANKER and GuildSync.Comm.IsOfficer(key) then bank[key] = true end
+        name = type(name) == "string" and name:lower()
+        if GuildSync.Comm.IsOfficer(key) then
+          if name == BANKER then bank[key] = true end
+          if name == BANKER or name == OFFICER or row.rankIndex == 0 then powers[key] = true end
+        end
       end
-      db.bank = bank
+      db.bank, db.powers = bank, powers
     end
   end
   for i = 1, #changed do M.Safe(changed[i]) end
@@ -96,6 +103,12 @@ function Ranks.IsBankChar(key)
   return type(bank) == "table" and key ~= nil and bank[key] == true
 end
 
+-- Banker powers (d176): a bank character, or an officer on the Officer rank or rank index 0.
+function Ranks.HasPowers(key)
+  local powers = saved().powers
+  return Ranks.IsBankChar(key) or (type(powers) == "table" and key ~= nil and powers[key] == true)
+end
+
 function Ranks.Mine()
   return myRank, GuildSync.Comm.IsOfficer(GuildSync.Comm.MyKey() or "")
 end
@@ -109,7 +122,7 @@ function Ranks.ReadSelf()
 end
 
 function Ranks.Who(key)
-  return { key = key, bank = Ranks.IsBankChar(key), officer = GuildSync.Comm.IsOfficer(key) }
+  return { key = key, bank = Ranks.IsBankChar(key), powers = Ranks.HasPowers(key), officer = GuildSync.Comm.IsOfficer(key) }
 end
 
 function Ranks.Ctx(now)
@@ -118,6 +131,7 @@ function Ranks.Ctx(now)
     me = GuildSync.Comm.MyKey(),
     roster = (GuildSync.Comm.Roster()),
     isBankChar = Ranks.IsBankChar,
+    hasPowers = Ranks.HasPowers,
     isOfficer = function(key) return GuildSync.Comm.IsOfficer(key) end,
     keyOf = GuildSync.Comm.Key,
     limits = ns.LIMITS,
@@ -136,21 +150,25 @@ function Ranks.Roles()
   local _, partial, _, known = GuildSync.Comm.Roster()
   if not known or partial or Ranks.State() ~= "ready" then return nil end
   local rank, officer = Ranks.Mine()
-  local named = type(rank) == "string" and rank:lower() == BANKER
+  local me = GuildSync.Comm.MyKey()
+  local row = me and GuildSync.Comm.Member(me)
+  local lower = type(rank) == "string" and rank:lower()
+  local named = lower == BANKER and "rank named Banker" or lower == OFFICER and "rank named Officer"
+    or row and row.rankIndex == 0 and "Guild Master"
   local why = not named and "rank not named Banker"
-    or officer and "rank named Banker" or "rank named Banker, not counted as an officer"
+    or officer and named or named .. ", not counted as an officer"
   return { { label = "Banker", yes = named and officer and true or false, why = why } }
 end
 
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
--- Needs() -> count | nil, line, open: for a bank character, open member requests plus pending sends (those the Banker
+-- Needs() -> count | nil, line, open: for a character with banker powers, open member requests plus pending sends (those the Banker
 -- tab's Cancel send hid on this client left out, PageBanker.lua's hideKey); 0 for anyone else; nil while unknown.
 function Ranks.Needs()
   local _, partial, _, known = GuildSync.Comm.Roster()
   if not known or partial or Ranks.State() ~= "ready" then return nil end
   local me = GuildSync.Comm.MyKey()
-  if not Ranks.IsBankChar(me) then return 0 end
+  if not Ranks.HasPowers(me) then return 0 end
   local view = ns.Data(GuildSync.Compat.Plain(M.Compat.call("GetServerTime")), true).view
   local hidden = type(ns.DB().hidden) == "table" and ns.DB().hidden or {}
   local asks, sends = 0, 0

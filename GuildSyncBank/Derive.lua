@@ -1,15 +1,16 @@
 -- GuildSyncBank derived state: what every author's records add up to. Pure: no client call, no clock.
 --   ns.Derive.TimeOk(t, now) -> bool      a finite number at most LIMITS.future seconds ahead of now
 --   ns.Derive.State(records, ctx) -> view records = { [domain] = { [key] = { rev, by, at, body } } }
---   ctx  = { now, me, roster = { [key] = row }, isBankChar = fn(key), isOfficer = fn(key), keyOf = fn(name), limits }
---   view = { ctx, reqs, byId, requests, holders, items, contributions, ignored = { [key] = why },
+--   ctx  = { now, me, roster = { [key] = row }, isBankChar = fn(key), hasPowers = fn(key), isOfficer = fn(key),
+--            keyOf = fn(name), limits }   the bank families need hasPowers (d176)
+--   view = { ctx, reqs, byId, requests, items, contributions, ignored = { [key] = why },
 --            aged = { [id] = true }        closed requisitions left out past keepClosedDays,
 --            slots = { [q key] = id | false } every kept q record: the id its body holds, false when it has no posted time,
---            guild = { scanned, by, tabs = { [tab] = { scanned, by } } } | nil   the guild bank: per tab the newest g
---                    record across bank characters; its items count once in items[id].by[Derive.GUILD] }
---   holders = { [key] = { scanned, money } }  bag (b) and bank (k) scans only; a g record makes no holder
---   gold = { total, holders = { { key, money, at } }, guild = { money, at, by } | nil,
---            entries = { { t, d, k, w, holder, after } } }   newest first; an unknown k reads as "o"
+--            guild = { scanned, by, tabs = { [tab] = { scanned, by, items = { [id] = n } } } } | nil   the guild bank: per
+--                    tab the newest g record across bank characters, its whole items only (#195 part 2); they count
+--                    once in items[id].by[Derive.GUILD] }
+--   items = { [id] = { total, by = { [Derive.GUILD] = n } } }   d177 (#194): the guild bank's stock only
+--   gold = { total, guild = { money, at, by } | nil }   the guild bank's gold only; total is it, else 0 (d177)
 --   mins = { [id] = { min, raid, at, by, n } }   min 0 is a clear; n = bank characters holding an entry for id
 --   low  = { { id, have, min, short, raid } }    short desc, then id ; raid = { { id, have, min, low } } low first, then id
 --   ns.Derive.GUILD  the guild bank's holder key in items[id].by (holds "~", so it is never a member key)
@@ -24,7 +25,7 @@ ns.Derive = Derive
 
 local DAY = 86400
 Derive.GUILD = "~guild"
-local BANK_FAMILIES = { b = true, k = true, g = true, t = true, q = true, l = true, a = true, j = true, n = true }
+local BANK_FAMILIES = { g = true, t = true, q = true, l = true, a = true, j = true, n = true }
 
 function Derive.TimeOk(t, now)
   if type(t) ~= "number" or t ~= t or t == math.huge or t == -math.huge then return false end
@@ -47,12 +48,11 @@ local function bodyTimes(family, body, out)
   if family == "q" then
     if next(body) ~= nil then add(body.posted) end
     opt(body.cancelled)
-  elseif family == "b" or family == "k" or family == "g" then
+  elseif family == "g" then
     add(body.scanned)
   elseif family == "j" then
     add(body.scanned)
     opt(body.guildAt)
-    for _, e in ipairs(type(body.e) == "table" and body.e or {}) do add(f(e, "t")) end
   elseif family == "n" then
     for _, e in pairs(body) do add(f(e, "t")) end
   elseif family == "l" then
@@ -76,7 +76,9 @@ local function refusal(key, rec, family, author, ctx)
   if not family then return "key" end
   if type(rec) ~= "table" or type(rec.body) ~= "table" then return "body" end
   if type(rec.by) ~= "string" or #rec.by > 48 or ctx.keyOf(rec.by) ~= author then return "author" end
-  if BANK_FAMILIES[family] and not ctx.isBankChar(author) then return "notbank" end
+  if BANK_FAMILIES[family] and not ctx.hasPowers(author) then
+    return "notbank"
+  end
   if family == "x" and not (ctx.isOfficer(author) or ctx.isBankChar(author)) then return "notofficer" end
   if family == "m" and not ctx.roster[author] then return "roster" end
   for _, t in ipairs(bodyTimes(family, rec.body, {})) do
@@ -93,11 +95,11 @@ end
 function Derive.State(records, ctx)
   local L = ctx.limits or ns.LIMITS
   local now = ctx.now
-  local view = { ctx = ctx, reqs = {}, byId = {}, requests = {}, holders = {}, items = {}, contributions = {},
+  local view = { ctx = ctx, reqs = {}, byId = {}, requests = {}, items = {}, contributions = {},
     ignored = {}, aged = {}, slots = {} }
 
   -- 1. whole records: kept ones grouped by family as { key, n, author, body }
-  local fam = { b = {}, k = {}, g = {}, t = {}, q = {}, l = {}, a = {}, x = {}, m = {}, j = {}, n = {} }
+  local fam = { g = {}, t = {}, q = {}, l = {}, a = {}, x = {}, m = {}, j = {}, n = {} }
   for _, domain in pairs(type(records) == "table" and records or {}) do
     for key, rec in pairs(type(domain) == "table" and domain or {}) do
       local family, n, author
@@ -270,29 +272,20 @@ function Derive.State(records, ctx)
     view.requests[#view.requests + 1] = q
   end
 
-  -- 4. contents: bags (b), bank tabs (k) and guild bank tabs (g), every n
-  local function holder(h)
-    view.holders[h] = view.holders[h] or {}
-    return view.holders[h]
-  end
+  -- 4. contents: the guild bank tabs (g), every n (d177: no character's bags or bank)
+  -- answers the items it counted
   local function addItems(h, items)
+    local kept = {}
     for id, count in pairs(type(items) == "table" and items or {}) do
       if isItem(id) and int(count, 1, 1e6) then
         local it = view.items[id] or { total = 0, by = {} }
         view.items[id] = it
         it.total = it.total + count
         it.by[h] = (it.by[h] or 0) + count
+        kept[id] = count
       end
     end
-  end
-  for _, family in ipairs({ "b", "k" }) do
-    for _, s in ipairs(fam[family]) do
-      local hd = holder(s.author)
-      if not hd.scanned or s.body.scanned > hd.scanned then hd.scanned = s.body.scanned end
-      -- only the b piece that carries money sets it, whatever the order (f5283)
-      if family == "b" and s.body.money ~= nil then hd.money = int(s.body.money, 0, 1e12) and s.body.money or nil end
-      addItems(s.author, s.body.items)
-    end
+    return kept
   end
   -- the guild bank: per tab only the newest scan across every bank character (a tie: the lower author key), counted
   -- once under Derive.GUILD
@@ -311,61 +304,26 @@ function Derive.State(records, ctx)
   for tab, t in pairs(tabs) do
     local g = view.guild or { tabs = {} }
     view.guild = g
-    g.tabs[tab] = { scanned = t.scanned, by = t.by }
+    g.tabs[tab] = { scanned = t.scanned, by = t.by, items = addItems(Derive.GUILD, t.items) }
     if not g.scanned or t.scanned > g.scanned or (t.scanned == g.scanned and t.by < g.by) then
       g.scanned, g.by = t.scanned, t.by
     end
-    addItems(Derive.GUILD, t.items)
   end
 
-  -- gold: per bank character the money of the newer of its j1 and its money-carrying b; the guild bank's gold from
-  -- the newest guildAt (a tie: the lower author key); ledger entries newest first, each with the balance after it
-  local KINDS = { m = true, g = true, v = true, o = true, s = true }
-  local gold = { total = 0, holders = {}, entries = {} }
+  -- gold: the guild bank's gold from the newest guildAt (a tie: the lower author key); d177: no character's own money
+  local gold = { total = 0 }
   view.gold = gold
-  local purse = {}
-  local function seen(author, money, at)
-    local had = purse[author]
-    if int(money, 0, 1e12) and isNum(at) and (not had or at > had.at) then
-      purse[author] = { money = money, at = at }
-    end
-  end
-  for _, s in ipairs(fam.b) do
-    if s.body.money ~= nil then seen(s.author, s.body.money, s.body.scanned) end
-  end
   for _, s in ipairs(fam.j) do
-    local b = s.body
-    seen(s.author, b.money, b.scanned)
-    local g = gold.guild
+    local b, g = s.body, gold.guild
     if int(b.guild, 0, 1e12) and isNum(b.guildAt)
         and (not g or b.guildAt > g.at or (b.guildAt == g.at and s.author < g.by)) then
       gold.guild = { money = b.guild, at = b.guildAt, by = s.author }
     end
-    local e = type(b.e) == "table" and b.e or {}
-    local after = int(b.money, 0, 1e12) and b.money or 0
-    for i = #e, 1, -1 do
-      local x = e[i]
-      if type(x) == "table" and isNum(x.t) and isNum(x.d) then
-        gold.entries[#gold.entries + 1] = { t = x.t, d = x.d, k = KINDS[x.k] and x.k or "o", w = str(x.w),
-          holder = s.author, after = after }
-        after = after - x.d
-      end
-    end
   end
-  for author, p in pairs(purse) do
-    gold.holders[#gold.holders + 1] = { key = author, money = p.money, at = p.at }
-    gold.total = gold.total + p.money
-  end
-  table.sort(gold.holders, function(x, y) return x.key < y.key end)
-  if gold.guild then gold.total = gold.total + gold.guild.money end
-  table.sort(gold.entries, function(x, y)
-    if x.t ~= y.t then return x.t > y.t end
-    if x.holder ~= y.holder then return x.holder < y.holder end
-    return x.after < y.after
-  end)
+  if gold.guild then gold.total = gold.guild.money end
 
   -- minimums: per item over every bank character's n1 the newest t (a tie: the higher m, then the lower author);
-  -- m = 0 is a clear. Low: an item whose stock (b, k and the guild bank) is under its minimum; raid: the raid items
+  -- m = 0 is a clear. Low: an item whose stock (the guild bank) is under its minimum; raid: the raid items
   view.mins, view.low, view.raid = {}, {}, {}
   for _, s in ipairs(fam.n) do
     for id, x in pairs(s.body) do

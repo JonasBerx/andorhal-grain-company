@@ -134,9 +134,10 @@ end
 
 -- The leader's table: one row per roster entry ({ guid, name }, PullRules.Snapshot's people) in roster order. A
 -- report counts when it is for checkLeader's check and no older than checkAt - SINCE. The row whose guid is myGuid
--- is the own row, filled from own.read (cannot when nil). Answers rows and the number of reports from keys not on
--- the roster.
-function R.Table(roster, reports, checkAt, checkLeader, own, myGuid)
+-- is the own row, filled from own.read (cannot when nil). Another row with no counted report takes scans[guid] (the
+-- leader's read of that raider's unit auras, #178) and is marked scanned. Answers rows and the number of reports from
+-- keys not on the roster.
+function R.Table(roster, reports, checkAt, checkLeader, own, myGuid, scans)
   local rows, onRoster = {}, {}
   reports = type(reports) == "table" and reports or {}
   for _, p in ipairs(type(roster) == "table" and roster or {}) do
@@ -151,6 +152,8 @@ function R.Table(roster, reports, checkAt, checkLeader, own, myGuid)
       if type(msg) == "table" and msg.leader == checkLeader and isInt(msg.at) and isInt(checkAt)
         and msg.at >= checkAt - R.SINCE then
         row.report = msg
+      elseif type(scans) == "table" and p.guid ~= nil and type(scans[p.guid]) == "table" then
+        row.report, row.scanned = scans[p.guid], true
       end
     end
     rows[#rows + 1] = row

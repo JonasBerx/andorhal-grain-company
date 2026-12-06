@@ -138,6 +138,10 @@ local function owner(at, events)
   return before or after
 end
 
+-- A pull a raid can own (#181 shares it with AttendanceRules): readable and not a party's (a plain groupSize of 5 or
+-- less is a dungeon's); no groupSize still counts (R-f1).
+function PullRules.RaidPull(p) return readable(p) and not (type(p.groupSize) == "number" and p.groupSize <= 5) end
+
 -- The pulls ev owns among events (all raids; { ev } when nil), in at order. A pull whose plain groupSize is 5 or less
 -- is a party's (a dungeon), never a raid's; no groupSize still counts (R-f1). Known limit: two teams in different
 -- instances at the same hour are not separated.
@@ -146,7 +150,7 @@ function PullRules.ForRaid(list, ev, events)
   if type(list) ~= "table" or type(ev) ~= "table" then return out end
   events = events or { ev }
   for _, p in ipairs(list) do
-    if readable(p) and not (type(p.groupSize) == "number" and p.groupSize <= 5) then
+    if PullRules.RaidPull(p) then
       local o = owner(p.at, events)
       if o and (o == ev or (o.key ~= nil and o.key == ev.key)) then out[#out + 1] = p end
     end
@@ -244,4 +248,33 @@ function PullRules.ChatLines(list, n, when)
   end
   if #lines == 0 then lines[1] = "No pulls recorded on this character yet." end
   return lines
+end
+
+-- #180 combat logging in raid instances. auto (the option), inRaid (a raid instance now), logging (LoggingCombat's
+-- answer) and ours (the saved claim: "on" = this addon turned it on, "off" = the player turned it off after that, nil =
+-- no claim). Answers what to set (true | false | nil = nothing) and the new claim. It only acts on its own claim, so a
+-- manual /combatlog is never undone: on before the raid stays on, off inside the raid stays off until the raid is left.
+function PullRules.CombatLog(auto, inRaid, logging, ours)
+  if type(logging) ~= "boolean" then return nil, ours end
+  if inRaid then
+    if ours == "on" and not logging then return nil, "off" end
+    if ours == nil and not logging and auto then return true, "on" end
+    return nil, ours
+  end
+  if ours == "on" and logging then return false, nil end
+  return nil, nil
+end
+
+-- #180 /gsraids pull [seconds | cancel]: the countdown's length, 0 to cancel, or nil for anything else. MAXCOUNT is the
+-- game's own cap (Constants.PartyCountdownConstants.MaxCountdownSeconds = 3600 in Blizzard's
+-- PartyConstantsDocumentation.lua; Blizzard's /countdown checks it).
+PullRules.COUNT, PullRules.MAXCOUNT = 10, 3600
+function PullRules.CountdownArg(arg)
+  arg = type(arg) == "string" and string.lower(arg) or ""
+  if arg == "" then return PullRules.COUNT end
+  if arg == "cancel" then return 0 end
+  if not string.find(arg, "^%d+$") then return nil end
+  local n = tonumber(arg)
+  if n < 1 or n > PullRules.MAXCOUNT then return nil end
+  return n
 end

@@ -1,9 +1,11 @@
 -- GuildSyncBank rules: what a requisition, pledge, delivery or request may do (brief E13, E14, G17, I19; port of the
 -- bot's bounties-core material kind). Pure: no client call, no clock, no Store; state in, own records edited.
 --   ns.Rules.<verb>(view, who, args, now, own) -> result | nil, code, message
---   view = ns.Derive.State(...); who = { key, bank, officer }; own = { [ownKey] = body } (the actor's records only)
+--   view = ns.Derive.State(...); who = { key, bank, powers, officer }; own = { [ownKey] = body } (the actor's records
+--   only). The Banker tools take banker powers (d176), fulfil included (d181: the guild bank is the only stock, d177).
 -- Permission first, then every check, then the edit: a refusal leaves own as it was. Writes land only in own keys:
--- the member's record, the bank character's q slots, l1 ledger, t1 totals and a1 answers, and an officer's x~ list.
+-- the member's record, the q slots, l1 ledger, t1 totals and a1 answers of a character with powers, and an officer's
+-- x~ list.
 -- Refusal messages never say "bounty" (the codes keep the bot's names).
 
 local _, ns = ...
@@ -20,7 +22,7 @@ end
 
 local function refuse(code, message) return nil, code, message end
 
-local NOT_ALLOWED = "Only a bank character can do that."
+local NOT_POWERS = "Only a Banker, an Officer or the Guild Master can do that."
 
 -- The requisition named by id, or a refusal.
 local function find(view, id)
@@ -159,7 +161,7 @@ local function prune(view, who, now, own, keep)
 end
 
 function Rules.post(view, who, args, now, own)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local L = view.ctx.limits or ns.LIMITS
   if not int(args.slot, 1, L.slots) then return refuse("slot", "There is no free requisition slot.") end
   if not int(args.item, 1, math.huge) then return refuse("item", "Pick the item from the list or shift-click it.") end
@@ -214,7 +216,7 @@ function Rules.sent(view, who, args, now, own)
 end
 
 function Rules.receive(view, who, args, now, own)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local req, code, msg = find(view, args.id)
   if not req then return nil, code, msg end
   local s = req.sends[args.member]
@@ -224,7 +226,7 @@ function Rules.receive(view, who, args, now, own)
 end
 
 function Rules.record(view, who, args, now, own)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local req, code, msg = find(view, args.id)
   if not req then return nil, code, msg end
   if req.status ~= "open" then return refuse("closed", "That requisition is closed.") end
@@ -239,7 +241,7 @@ function Rules.record(view, who, args, now, own)
 end
 
 function Rules.unpledge(view, who, args, now, own)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local req, code, msg = find(view, args.id)
   if not req then return nil, code, msg end
   if req.status ~= "open" then return refuse("closed", "That requisition is closed.") end
@@ -251,7 +253,7 @@ function Rules.unpledge(view, who, args, now, own)
 end
 
 function Rules.unsend(view, who, args, now, own)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local req, code, msg = find(view, args.id)
   if not req then return nil, code, msg end
   local s = req.sends[args.member]
@@ -309,7 +311,7 @@ function Rules.ask(view, who, args, now, own)
 end
 
 local function answer(view, who, args, now, own, verdict, reason)
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local found
   for _, q in ipairs(view.requests) do
     if q.member == args.member and q.at == args.at then found = q end
@@ -387,7 +389,7 @@ end
 -- then own entries another author beats, oldest t first in each; a tombstone over another's entry is never evicted.
 function Rules.minimum(view, who, args, now, own)
   local L = view.ctx.limits or ns.LIMITS
-  if not who.bank then return refuse("not-allowed", NOT_ALLOWED) end
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
   local item, min = args.item, args.min
   if not int(item, 1, 2147483647) then return refuse("item", "Pick the item from the list or shift-click it.") end
   if not int(min, 0, L.minimum) then
