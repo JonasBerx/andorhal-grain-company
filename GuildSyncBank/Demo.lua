@@ -111,5 +111,15 @@ function Demo.Build(guild, now, keyOf)
     [I[4]] = { m = 100, t = now - DAY }, [I[8]] = { m = 20, r = 1, t = now - DAY } })
   put("n", 1, 2, now - 2 * DAY, { [I[9]] = { m = 10, t = now - 2 * DAY }, [I[12]] = { m = 30, t = now - 2 * DAY } })
 
+  -- the watch list (#211): Runecloth and Major Mana Potion with two weeks behind them, Dreamfoil with one (both
+  -- bankers' week entries count), Thorium Bar watched today (none held, "not watched then")
+  local W1 = ns.Week(now) - ns.WEEK
+  local W2 = W1 - ns.WEEK
+  put("w", 1, 1, now - HOUR, { [I[4]] = { w = 1, t = now - 20 * DAY }, [I[12]] = { w = 1, t = now - 20 * DAY },
+    [I[8]] = { w = 1, t = now - 9 * DAY }, [I[7]] = { w = 1, t = now - HOUR } })
+  put("h", 1, 1, W1 + 2 * DAY, { [W1] = { at = W1 + 2 * DAY, items = { [I[4]] = 150, [I[12]] = 25, [I[8]] = 30 } },
+    [W2] = { at = W2 + DAY, items = { [I[4]] = 120, [I[12]] = 40 } } })
+  put("h", 1, 2, W1 + 5 * DAY, { [W1] = { at = W1 + 5 * DAY, items = { [I[8]] = 22 } } })
+
   return { records = records, bankChars = bankChars, roster = roster, me = me }
 end

@@ -1,8 +1,8 @@
 local _, ns = ...
 if not ns.M then return end
 -- InvitesView.lua: ticket 57 (stages 1, 3, 4, 5, 6; wave 4). The Tonight tab's slot (ns.DrawTonight: the three-step
--- strip, the Invite section, the status line and the Groups row, sized to the slot's height), the session's "all
--- lists" choice (ns.AllLists / ns.SetAllLists, memory only), the Tonight section at the top of the Sign-ups panel
+-- strip, the Invite section, the status line and the Groups row, scrolling when taller than the slot), the session's
+-- "all lists" choice (ns.AllLists / ns.SetAllLists, memory only), the Tonight section at the top of the Sign-ups panel
 -- (ns.DrawInviteLists, drawn only through the panel's P.draw helpers; with the Tonight tab only while the choice is
 -- on) and the summary in the Groups tab's slot (ns.DrawInvites, whose Invites button opens the Tonight tab). The
 -- Tonight section also shows each row's invite result (declined, in another group, not found; ns.InviteResult), and,
@@ -26,6 +26,8 @@ local MARK = { declined = "declined", busy = "in another group", notfound = "not
 local LINE_H, BASE_H, ROW_P = 63, 96, 24 -- the line form's answer; strip, heading, bar and status; one row
 local NARROW = { source = 92, copy = 84, invite = 84, all = 54, name = 84 }
 local WIDE = { source = 110, copy = 100, invite = 100, all = 70, name = 104 }
+local TIGHT = { source = 84, copy = 76, invite = 78, all = 54, name = 84 } -- under 332: the smallest window, scrolled
+local SB = 22 -- the scrollbar's room on the right (ns.ScrollArea)
 local GONE_DONE = "This raid is no longer in the list: nothing was done." -- a Tonight tab click, the same
 local NO_READ = "In combat: read after the fight"
 local NOBODY = "Nobody is invited, offline or a stand-in online."
@@ -351,18 +353,21 @@ local function acting(w, fn)
   end
 end
 
--- The slot's pieces, made once on the first draw; every OnClick is set here and reads what each draw stores.
+-- The slot's pieces, made once on the first draw on the child of the slot's one scroll area; every OnClick is set here
+-- and reads what each draw stores.
 local function build(slot)
   local w = { all = {}, rows = {}, cells = {} }
-  local function label(font, justify, grey)
-    local f = ns.Label(slot, font, justify)
+  w.scroll, w.child = ns.ScrollArea(slot)
+  w.all[1] = w.scroll
+  local function label(font, justify, grey, parent)
+    local f = ns.Label(parent or w.child, font, justify)
     f:SetWordWrap(false)
     if grey then f:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3]) end
     w.all[#w.all + 1] = f
     return f
   end
   local function button(text, fn)
-    local b = K.Button(slot, text, 80)
+    local b = K.Button(w.child, text, 80)
     b:SetScript("OnClick", function() M.Safe(fn) end)
     w.all[#w.all + 1] = b
     return b
@@ -375,8 +380,7 @@ local function build(slot)
     w.cells[i] = c
   end
   w.head = label(T.small)
-  w.more = label(T.highlightSmall, "RIGHT", true)
-  w.status = label(T.highlightSmall, nil, true)
+  w.status = label(T.highlightSmall, nil, true, slot) -- on the slot itself: it never scrolls
   w.groups = label(T.highlightSmall)
   w.note = label(T.highlightSmall, nil, true)
   w.note:SetText("Out of combat only; one pass per click.")
@@ -412,21 +416,21 @@ local function build(slot)
 end
 
 -- Row k of the pool, made when first needed; its clicks read row.player, row.words and row.may.
-local function rowOf(slot, w, k)
+local function rowOf(w, k)
   local r = w.rows[k]
   if r then return r end
-  r = { name = ns.Label(slot, T.highlightSmall), where = ns.Label(slot, T.highlightSmall) }
+  r = { name = ns.Label(w.child, T.highlightSmall), where = ns.Label(w.child, T.highlightSmall) }
   r.name:SetWordWrap(false)
   r.where:SetWordWrap(false)
   r.where:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3])
-  r.whisper = K.Button(slot, "Whisper", 70)
+  r.whisper = K.Button(w.child, "Whisper", 70)
   r.whisper:SetScript("OnClick", function()
     M.Safe(acting(w, function()
       local whisper = ns.Whisper
       if r.player and type(whisper) == "function" then whisper(r.player.plain, r.words) end
     end))
   end)
-  r.invite = K.Button(slot, "Invite", 70)
+  r.invite = K.Button(w.child, "Invite", 70)
   r.invite:SetScript("OnClick", function()
     M.Safe(acting(w, function(now)
       local click = ns.InviteClick
@@ -486,8 +490,9 @@ local function stepStates(ev, st)
 end
 
 -- slot, ev, L, view -> the height drawn (0 when nothing is); (slot, nil) hides every piece and answers nothing.
--- Drawn for a viewer on a complete raid tonight in a slot of 63 or more; a fault, or ns.InviteState answering a
--- non-table there, turns the all-lists choice on so the Sign-ups tab keeps the invite tools. Never throws.
+-- Drawn for a viewer on a complete raid tonight in a slot of 63 or more; content taller than the slot scrolls in it, so
+-- every row can be reached (#162). A fault, or ns.InviteState answering a non-table there, turns the all-lists choice
+-- on so the Sign-ups tab keeps the invite tools. Never throws.
 function ns.DrawTonight(slot, ev, L, view)
   if type(slot) ~= "table" then return ev ~= nil and 0 or nil end
   local good, h = M.Safe(function()
@@ -520,10 +525,30 @@ function ns.DrawTonight(slot, ev, L, view)
       slot.gsTonight = w
     end
     ns.SetAllLists(false) -- a Tonight draw that reaches the strip ends the choice (o47)
-    if not sameRaid(w.ev, ev) then w.held = nil end
+    local same = sameRaid(w.ev, ev)
+    if not same then w.held = nil end
     w.ev = ev
-    local W = slot:GetWidth()
-    local S = W >= 412 and WIDE or NARROW
+    local online = {}
+    for _, x in ipairs(st.list or {}) do if x.state == "online" then online[#online + 1] = x end end
+    local n = #online
+    local wrong = (type(st.counts) == "table" and tonumber(st.counts.wrong)) or 0
+    local G = 0 -- the Groups row's height
+    if hasLineup(ev) and st.source == "roster" then G = wrong > 0 and 30 or 16 end
+    -- the line form: a combat read, or a short slot with nobody to list. Else the whole content, scrolled when taller.
+    local line = st.none or (SH < BASE_H and n == 0)
+    local full = line and LINE_H or BASE_H + ROW_P * n + G
+    local over = full > SH
+    local W = slot:GetWidth() - (over and SB or 0)
+    local S = W >= 412 and WIDE or W >= 332 and NARROW or TIGHT
+    -- scrolled, the status line holds the slot's foot (a click's answer shows) and the area ends above it
+    local areaH, childH = over and SH - 16 or full, over and full - 14 or full
+    place(w.scroll, 0, 0, W, areaH)
+    w.child:SetSize(W, childH)
+    -- a redraw of the same raid keeps its place, up to the new end (the template does not pull it back); another starts
+    -- at the top
+    w.scroll:SetVerticalScroll(same and math.min(w.scroll:GetVerticalScroll() or 0, childH - areaH) or 0)
+    local bar = w.scroll.ScrollBar
+    if type(bar) == "table" then bar:SetShown(over) end
     local BH = K.Tokens.space.buttonH
     -- the strip
     local states = stepStates(ev, st)
@@ -537,16 +562,13 @@ function ns.DrawTonight(slot, ev, L, view)
     end
     w.status:SetText(statusOf(w, st))
     -- the line form: the status line and All lists under the strip
-    if st.none or SH < BASE_H then
+    if line then
       place(w.status, 0, 45, W - S.all - 6, 14)
       place(w.lists, W - S.all, 41, S.all, BH)
       return LINE_H
     end
     -- the heading row and the bar row
-    local online = {}
-    for _, x in ipairs(st.list or {}) do if x.state == "online" then online[#online + 1] = x end end
-    local n = #online
-    place(w.head, 0, 41, W - 70, 14)
+    place(w.head, 0, 41, W, 14)
     w.head:SetText("Online, not in the raid (" .. n .. ")")
     local x = 0
     if hasLineup(ev) then
@@ -560,20 +582,19 @@ function ns.DrawTonight(slot, ev, L, view)
     w.invite:SetText(ns.Text.InviteNext(ns.DB().batch or 5))
     place(w.invite, x + S.copy + 6, 57, S.invite, BH)
     place(w.lists, W - S.all, 57, S.all, BH)
-    -- the Groups row's height, then as many rows as fit
-    local wrong = (type(st.counts) == "table" and tonumber(st.counts.wrong)) or 0
-    local G = 0
-    if hasLineup(ev) and st.source == "roster" then G = wrong > 0 and 30 or 16 end
-    if SH < BASE_H + G then G = 0 end
-    local k = math.min(n, math.floor((SH - BASE_H - G) / ROW_P))
+    -- the rows, then the status line and the Groups row; scrolled, the Groups row sits above the rows (Sort groups is
+    -- there without scrolling)
+    local sy = over and SH - 14 or 82 + ROW_P * n
+    local gy = over and 82 or sy + 16
+    local top = over and 82 + G or 82
     local tl = ns.TonightLists
     local lists = type(tl) == "function" and tl(ev, ns.MyKey(), t, date) or nil
     local may = type(lists) == "table" and lists.mayInvite and true or false
     local title = noPipes(ev.title)
     local all = type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS or nil
-    for i = 1, k do
-      local p, r = online[i], rowOf(slot, w, i)
-      local y = 82 + ROW_P * (i - 1)
+    for i = 1, n do
+      local p, r = online[i], rowOf(w, i)
+      local y = top + ROW_P * (i - 1)
       local member = type(ns.Member) == "function" and ns.Member(p.name) or nil -- the guild's spelling, as Sign-ups
       local spelled = type(member) == "table" and member.name or p.name
       r.player = { name = p.name, key = p.key, plain = noPipes(spelled) }
@@ -593,24 +614,18 @@ function ns.DrawTonight(slot, ev, L, view)
       place(r.invite, W - 70, y, 70, BH)
       r.invite:SetEnabled(may)
     end
-    if n - k > 0 then
-      place(w.more, W - 64, 41, 64, 14)
-      w.more:SetText("+" .. (n - k) .. " more")
-    end
-    -- the status line, then the Groups row
-    local sy = 82 + ROW_P * k
     place(w.status, 0, sy, W, 14)
     if G == 30 then
-      place(w.groups, 0, sy + 16, W - 102, 14)
+      place(w.groups, 0, gy, W - 102, 14)
       w.groups:SetText(wrong == 1 and "1 raider is not in their roster group."
         or (wrong .. " raiders are not in their roster group."))
-      place(w.note, 0, sy + 30, W - 102, 14)
-      place(w.sort, W - 96, sy + 19, 96, BH)
+      place(w.note, 0, gy + 14, W - 102, 14)
+      place(w.sort, W - 96, gy + 3, 96, BH)
     elseif G == 16 then
-      place(w.groups, 0, sy + 16, W, 14)
+      place(w.groups, 0, gy, W, 14)
       w.groups:SetText("Everyone is in their roster group.")
     end
-    return BASE_H + ROW_P * k + G
+    return math.min(full, SH)
   end)
   if good then return h end
   if ev ~= nil then

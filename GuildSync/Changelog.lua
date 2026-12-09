@@ -8,6 +8,29 @@
 local ADDON, ns = ...
 
 ns.CHANGELOG = {
+  { version = "0.23.0", lines = {}, addons = {
+    { folder = "GuildSyncRaids", lines = {
+      "The wish list is now the BiS list: \"My BiS list\" in the game, with your saved items kept.",
+      "A main-spec roll on an item on your BiS list shows a BIS tag in your roll popup and on your row in the loot master's window. Rolls still go main spec first.",
+      "The Tonight tab scrolls, so no raider's row is hidden on a short window.",
+      "Each raid has a loot method (Loot: Roll, SR or Council), set by whoever runs the loot. Roll is the default: every drop is rolled, main spec before off spec.",
+      "Roster editor: Paste groups fills a draft from Raid-Helper's \"Groups as rows\" export. A name that is no level 60 member keeps its seat with a * mark.",
+      "Demo: run a loot night alone. Made-up drops and raiders, Start roll, your own roll popup, Assign and Change into a demo loot log. Nothing saved or sent.",
+      "Demo: Soft reserve and Loot council run alone too, with a made-up reserve list and a council item.",
+    } },
+    { folder = "GuildSyncCrafting", lines = {
+      "Whisper on a request card: the crafter on it and the poster can whisper each other, with the item link ready in the tell.",
+      "Each Known by line on the Recipes page has Whisper, with the item link.",
+      "A chat line (and the minimap glow) when someone takes your request; a chat line when the poster releases, finishes or cancels one you are on.",
+      "Ask for this on the Recipes page and on a Crafters row opens New request with that item filled in.",
+      "Click a Crafters row to open that crafter's card: professions and rank, their recipes with a search, their cooldowns, Whisper and Ask for this.",
+      "Back on the card returns to the Crafters list with your search kept. Your own characters' cards have no Whisper.",
+    } },
+    { folder = "GuildSyncBank", lines = {
+      "New Investments tab, after Contributions: officers, the Guild Master and Bankers keep a watch list of up to 20 materials.",
+      "Everyone sees each watched material's amount in the guild bank, this week's change and last week's change. Everyone in the guild should update.",
+    } },
+  } },
   { version = "0.22.0", lines = {}, addons = {
     { folder = "GuildSyncRaids", lines = {
       "The raid leader's Ready check now also lists raiders without the addon who are missing buffs or consumables, read from the raid's auras. Not read in combat.",

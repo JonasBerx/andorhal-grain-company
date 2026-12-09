@@ -22,6 +22,10 @@
 -- to g1..g8; past the cap the scan cuts and ns.Scan.Cut() names this character. After a complete read of g, every own
 -- key in ns.Sync.UnheldScan("g") beyond the new count becomes {} (d784, f5336); a key a scan writes leaves that set.
 --   ns.Scan.Cut() -> holderKey | nil
+-- Week totals (#211): after a complete read, h1~self[this week] = { at = now, items = { [id] = guild bank total } } over
+-- the watched items (Derive's view.invest), the two weeks before kept. Written when this week has no own entry or a
+-- count differs from the merged week value (another banker's newer entry included); one Derive per read at most, none
+-- while no saved w1 watches anything, and none again this week after a read that wrote no g record and found h current.
 -- Guild gold (d1087): j1~self { scanned, guild, guildAt }, read at the guild bank's open and on GUILDBANK_UPDATE_MONEY;
 -- j waits LIMITS.ledgerDebounce between writes (d1086); the guild bank's close and PLAYER_LOGOUT force a held one.
 -- Nothing under /gsync demo.
@@ -121,7 +125,10 @@ local function save(key, body, again, force)
     end
     return
   end
-  if put(key, body, t) then lastAt[key] = t end
+  if put(key, body, t) then
+    lastAt[key] = t
+    return true
+  end
 end
 
 -- ---------- guild bank (D11) ----------
@@ -177,12 +184,51 @@ end
 
 local function empty(items) return type(items) ~= "table" or next(items) == nil end
 
+local weekDone -- week and watch lists whose h1 was found current after a read with no g write (no Derive again)
+
+-- The saved w1 records as "key=rev" text, or nil when none watches anything.
+local function watching()
+  local any, list = false, {}
+  for key, r in pairs(ns.DB().records.bank or {}) do
+    if ns.ParseKey(key) == "w" and type(r) == "table" and type(r.body) == "table" then
+      list[#list + 1] = key .. "=" .. tostring(r.rev)
+      for _, e in pairs(r.body) do if type(e) == "table" and e.w == 1 then any = true end end
+    end
+  end
+  if not any then return nil end
+  table.sort(list)
+  return table.concat(list, ";")
+end
+
+local function saveWeek(t, wrote)
+  local W0, lists = ns.Week(t), watching()
+  local done = lists and W0 .. lists
+  if not lists or (not wrote and weekDone == done) then return end
+  local view = ns.Data(t, true).view
+  local key = ns.Key("h", 1, me())
+  local old = heldBody(key) or {}
+  local items, change = {}, old[W0] == nil
+  for _, row in ipairs(view.invest) do
+    items[row.id] = row.now
+    local e = view.weekEnds and view.weekEnds[W0] and view.weekEnds[W0][row.id]
+    if not e or e.count ~= row.now then change = true end
+  end
+  if not change or next(items) == nil then
+    weekDone = done
+    return
+  end
+  local body = { [W0] = { at = t, items = items } }
+  for wk, e in pairs(old) do if wk == W0 - ns.WEEK or wk == W0 - 2 * ns.WEEK then body[wk] = e end end
+  put(key, body, t)
+  weekDone = done
+end
+
 local function scanGuild()
   if not ready() or not guildOpen or not Scan.GuildBankReadable() then return end
   local t = now()
   if not t then return end
   local records = ns.DB().records.bank
-  local count, complete = math.min(guildTabs(), ns.CAPS.g), true
+  local count, complete, wrote = math.min(guildTabs(), ns.CAPS.g), true, false
   if guildTabs() > count then cut = me() end
   for n = 1, count do
     local tab = guildLoaded[n] and readGuildTab(n)
@@ -197,10 +243,13 @@ local function scanGuild()
       if items and guildLoaded[n] ~= "sure" and empty(items) and old and not empty(old.body and old.body.items) then
         items = nil
       end
-      if items then save(key, { scanned = t, tab = n, items = items }, scanGuild) else complete = false end
+      if items then wrote = save(key, { scanned = t, tab = n, items = items }, scanGuild) or wrote else complete = false end
     end
   end
-  if complete then unheldTail("g", count, t) end
+  if complete then
+    unheldTail("g", count, t)
+    saveWeek(t, wrote)
+  end
 end
 
 local function resetGuild()

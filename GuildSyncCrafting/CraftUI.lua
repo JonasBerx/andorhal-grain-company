@@ -23,17 +23,17 @@ local CraftCompat, CraftHost, CraftView, CraftBoard =
 
 local HIGHLIGHT = "Interface\\QuestFrame\\UI-QuestTitleHighlight"
 local PAGE_ICON = "Interface\\Icons\\Trade_BlackSmithing"
-local FLAT_BG = { 1, 1, 1, 0.06 }
-local TAB_H, TAB_W = 24, 110
-local LIST_W = 90
+local TAB_H = 24
+-- The kit's text roles a label may name (M.Kit.Tokens.text, API 10); any other font is a font name.
+local ROLES = { normal = true, highlight = true, small = true, highlightSmall = true, disable = true, large = true }
+-- Plain white: the class colour's default and the normal text colour (the kit's white is hub-only).
+local WHITE = { 1, 1, 1 }
 local BUTTON_H = 22
-local CARD_L = CraftView.BoardLayout(0, 0, false) -- request cards: the card numbers do not depend on the page box
+local CARD_L = CraftView.BoardLayout(0, 0) -- request cards: the card numbers do not depend on the page box
 local CARD_W, CARD_H, CARD_GAP = CARD_L.cardW, CARD_L.cardH, CARD_L.colStep - CARD_L.cardW
-local CARD_BUTTON_W, CARD_BUTTON_GAP = 96, 6
-local GREY = 0.6
+local CARD_BUTTON_W, CARD_BUTTON_W4, CARD_BUTTON_GAP = 96, 76, 6 -- four buttons (Whisper first) are 76 wide
 local DOT = " \194\183 " -- U+00B7, as CraftView's by-line
 local PICK_MAX = 8
-local PICK_H = 18
 local ITEM_REQUESTS = 20 -- item data asked per draw, at most
 -- The Keep question when the request or its item name is not known (keepAsk names it).
 local KEEP_ASK = "Make this request yours, with its quantity, tip and note?"
@@ -49,7 +49,8 @@ local LISTS = { { key = "forYou", text = "For you" }, { key = "all", text = "All
 local TOP_TABS = { LISTS[1], LISTS[2], LISTS[3], TABS[2], TABS[3], TABS[4] }
 local IS_LIST = {}
 for _, l in ipairs(LISTS) do IS_LIST[l.key] = true end
-local ACTION_TEXT = { claim = "I'll make it", drop = "Drop", release = "Release", done = "Done", cancel = "Cancel", keep = "Keep" }
+local ACTION_TEXT = { whisper = "Whisper", claim = "I'll make it", drop = "Drop", release = "Release", done = "Done",
+  cancel = "Cancel", keep = "Keep" }
 local EMPTY_LIST = {
   forYou = "No open request you can make.",
   all = "No open requests.",
@@ -84,50 +85,53 @@ local function names()
   return EMPTY_NAMES
 end
 
-local function label(parent, text, template)
-  local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
+-- A kit piece the page cannot do without; nil (the client lacks its template) stops the build (build, MISSING).
+local MISSING = {}
+local function need(piece)
+  if piece == nil then error(MISSING, 0) end
+  return piece
+end
+
+-- A FontString on parent with text, its font a kit text role (normal, highlight, small, highlightSmall, disable,
+-- large; default highlight) from CraftHost.Tokens, or a font name for what the kit has no role for. The one place a
+-- Crafting FontString gets its font (craft_ratchet_test).
+local function label(parent, text, font)
+  font = font or "highlight"
+  local obj = ROLES[font] and CraftHost.Tokens().text[font] or font
+  local fs
+  if type(obj) == "string" then
+    fs = parent:CreateFontString(nil, "OVERLAY", obj)
+  else
+    fs = parent:CreateFontString(nil, "OVERLAY")
+    fs:SetFontObject(obj)
+  end
   fs:SetJustifyH("LEFT")
   fs:SetText(text or "")
   return fs
 end
 
-local function panelButton(parent, text, width)
-  local b = CraftCompat.CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  b:SetSize(width, BUTTON_H)
-  b:SetText(text)
-  return b
+-- fs in the colour c ({ r, g, b }); fs back.
+local function setColour(fs, c)
+  fs:SetTextColor(c[1], c[2], c[3])
+  return fs
 end
 
+-- fs in the kit's grey (the dim lines and the old disable-small hints); fs back.
+local function greyed(fs) return setColour(fs, CraftHost.Tokens().colour.grey) end
+
+-- The favourite star when the client lacks the star atlases (Kit.FavouriteStar answers nil): a flat button with a
+-- text star.
 local function flatButton(parent, text, width, height)
   local b = CraftCompat.CreateFrame("Button", nil, parent)
   b:SetSize(width, height)
-  b:SetNormalFontObject("GameFontHighlightSmall")
+  b:SetNormalFontObject(CraftHost.Tokens().text.highlightSmall)
   b:SetHighlightTexture(HIGHLIGHT, "ADD")
   b.bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg:SetAllPoints(b)
-  b.bg:SetColorTexture(FLAT_BG[1], FLAT_BG[2], FLAT_BG[3], FLAT_BG[4])
+  local c = CraftHost.Tokens().colour.hover
+  b.bg:SetColorTexture(c[1], c[2], c[3], c[4])
   b:SetText(text)
   return b
-end
-
-local function editBox(parent, width, letters)
-  local e = CraftCompat.CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-  e:SetSize(width, 20)
-  e:SetAutoFocus(false)
-  if letters then e:SetMaxLetters(letters) end
-  e:SetText("")
-  e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-  e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-  return e
-end
-
-local function checkButton(parent, text)
-  local c = CraftCompat.CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-  c:SetSize(24, 24)
-  c:SetChecked(false)
-  c.label = label(parent, text)
-  c.label:SetPoint("LEFT", c, "RIGHT", 4, 0)
-  return c
 end
 
 local function textOf(box)
@@ -147,12 +151,16 @@ local function onScreen(f)
   return true
 end
 
-local function markSelected(b, on)
-  if on then b:LockHighlight() else b:UnlockHighlight() end
-end
 
 -- the character logged in now
 local function myKey() return (CraftHost.Me()) end
+
+-- An item's link from the client's cache, or nil (not cached, or no item).
+local function itemLink(itemID)
+  if not itemID then return nil end
+  local _, _, _, link = CraftCompat.ItemInfo(itemID)
+  return link
+end
 
 local function clearGlow()
   local db = CraftCompat.DB()
@@ -192,31 +200,30 @@ end
 -- A card 349x76 (CraftHost.Card): item icon 36x36 at (12,8) with the quantity at its bottom right, the item at (56,8),
 -- time left or the end state at the top right, "Requester · brings mats · tip 5 g" at (56,25), and at (56,40) either
 -- today's tail (claim, mark, note) or the info line from CraftView.Actions (d376: the claim then joins the by-line).
--- Up to three action buttons 96x22 at the bottom right, right-aligned. The board places cards from u.layout
--- (CraftView.BoardLayout): in Kit.List rows of u.layout.cols cards, else in today's scroll frame's child.
+-- Up to three action buttons 96x22 at the bottom right, right-aligned; four (Whisper first, #229) are 76 wide. The
+-- board places cards from u.layout (CraftView.BoardLayout): in Kit.List rows of u.layout.cols cards.
 
 local function makeCard(parent)
   local card = CraftHost.Card(parent, CARD_W, CARD_H)
   card.icon = card:CreateTexture(nil, "ARTWORK")
   card.icon:SetSize(36, 36)
   card.icon:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -8)
-  card.qty = card:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+  card.qty = label(card, "", "NumberFontNormal") -- the outlined number font: no kit role (craft_ratchet_test)
   card.qty:SetPoint("BOTTOMRIGHT", card.icon, "BOTTOMRIGHT", -1, 2)
   card.qty:SetJustifyH("RIGHT")
-  card.right = label(card, "", "GameFontHighlightSmall")
+  card.right = greyed(label(card, "", "highlightSmall"))
   card.right:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, -8)
   card.right:SetJustifyH("RIGHT")
-  card.right:SetTextColor(GREY, GREY, GREY)
   card.right:SetWordWrap(false)
-  card.item = label(card, "", "GameFontHighlight")
+  card.item = label(card, "", "highlight")
   card.item:SetPoint("TOPLEFT", card, "TOPLEFT", 56, -8)
   card.item:SetPoint("RIGHT", card.right, "LEFT", -6, 0)
   card.item:SetWordWrap(false)
-  card.by = label(card, "", "GameFontHighlightSmall")
+  card.by = label(card, "", "highlightSmall")
   card.by:SetPoint("TOPLEFT", card, "TOPLEFT", 56, -25)
   card.by:SetPoint("RIGHT", card, "RIGHT", -12, 0)
   card.by:SetWordWrap(false)
-  card.line = label(card, "", "GameFontHighlightSmall")
+  card.line = label(card, "", "highlightSmall")
   card.line:SetWordWrap(false)
   -- hovering the slot shows its full text (it is cut at the card's width), plus the tail the info line displaced
   card.hit = CraftCompat.CreateFrame("Frame", nil, card)
@@ -240,9 +247,8 @@ local function makeCard(parent)
     end)
   end)
   card.buttons = {}
-  for b = 1, 3 do
-    local btn = panelButton(card, "", CARD_BUTTON_W)
-    btn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12 - (3 - b) * (CARD_BUTTON_W + CARD_BUTTON_GAP), 8)
+  for b = 1, 4 do
+    local btn = CraftHost.Button(card, "", CARD_BUTTON_W)
     btn:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.Act, self.id, self.action) end)
     btn:Hide()
     card.buttons[b] = btn
@@ -266,7 +272,7 @@ end
 
 -- an unused card: hidden, and no button keeps a request id
 local function clearCard(card)
-  for b = 1, 3 do clearButton(card.buttons[b]) end
+  for b = 1, 4 do clearButton(card.buttons[b]) end
   card:Hide()
 end
 
@@ -305,9 +311,10 @@ local function fillCard(card, req, now, ctx)
   if line and live and r.claim ~= "" then by = by .. DOT .. r.claim end
   local code = classCode(ctx.roster, req.by)
   if code then by = code .. r.who .. "|r" .. string.sub(by, #r.who + 1) end
-  -- f8612 (o2456): with three buttons the slot has no room; the claim leads the by-line, after the colour splice
-  local three = #actions == 3 and not line and live and r.claim ~= ""
-  if three then by = r.claim .. DOT .. by end
+  -- f8612 (o2456): with three or more buttons the slot has no room (also on an expired card with Whisper, #229); a
+  -- live claim leads the by-line, after the colour splice
+  local three = #actions >= 3 and not line
+  if three and live and r.claim ~= "" then by = r.claim .. DOT .. by end
   card.by:SetText(by)
   card.line:SetText(three and "" or line or lines.tail)
   -- the hover follows the text: the by-line in the three-button case, else the slot
@@ -324,10 +331,14 @@ local function fillCard(card, req, now, ctx)
   end
 
   local first
-  for b = 1, 3 do
+  local w = #actions > 3 and CARD_BUTTON_W4 or CARD_BUTTON_W
+  for b = 1, 4 do
     local btn = card.buttons[b]
-    local action = actions[#actions - 3 + b] -- right-aligned
+    local action = actions[#actions - 4 + b] -- right-aligned
     if action then
+      btn:SetWidth(w)
+      btn:ClearAllPoints()
+      btn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12 - (4 - b) * (w + CARD_BUTTON_GAP), 8)
       btn.id, btn.action = req.id, action
       btn:SetText(ACTION_TEXT[action])
       btn:Show()
@@ -376,63 +387,27 @@ local function cardRows(list, cols)
   return rows
 end
 
--- the fallback pool in today's scroll child: card i at its column and row from the board layout
-local function placePool(n)
-  local cols = boardCols()
-  for i = 1, #u.cards do
-    local card = u.cards[i]
-    card:ClearAllPoints()
-    card:SetPoint("TOPLEFT", u.content, "TOPLEFT", ((i - 1) % cols) * (CARD_W + CARD_GAP),
-                  -math.floor((i - 1) / cols) * (CARD_H + CARD_GAP))
-  end
-  u.content:SetHeight(math.max(1, math.ceil(n / cols) * (CARD_H + CARD_GAP)))
-end
-
 local function showCards(list, now, ctx)
   u.cardList, u.cardNow, u.cardCtx = list, now, ctx
-  if u.list then
-    -- a redraw of the same list keeps the scroll position; another list starts at the top
-    local same = u.cardKey == state.list
-    u.cardKey = state.list
-    u.list:SetRows(cardRows(list, boardCols()), same)
-    return
-  end
-  for i, req in ipairs(list) do
-    local card = u.cards[i]
-    if not card then
-      card = makeCard(u.content)
-      u.cards[i] = card
-    end
-    fillCard(card, req, now, ctx)
-  end
-  for i = #list + 1, #u.cards do clearCard(u.cards[i]) end
-  placePool(#list)
+  -- a redraw of the same list keeps the scroll position; another list starts at the top
+  local same = u.cardKey == state.list
+  u.cardKey = state.list
+  u.list:SetRows(cardRows(list, boardCols()), same)
 end
 
 -- The form's columns and rows (y of the fields in the card); placeBoard and buildForm read them.
 local FORM_COL = { item = 17, cancel = 176, qty = 280, tip = 346, hours = 436 }
 local FORM_ROW1, FORM_ROW2 = 26, 76
-local PICKS_TOP = FORM_ROW1 + 36 -- the flat pick buttons (fallback without the menu) start under the item's hint
-
--- How much lower row 2 sits and how much taller the form card is while flat pick buttons show: row 2 goes under the
--- last shown pick, so the picks overlap neither row 2 nor the cards (0 on the menu path or with no picks shown).
-local function picksExtra()
-  local n = 0
-  for _, b in ipairs(u.form.picks) do if b:IsShown() then n = n + 1 end end
-  if n == 0 then return 0 end
-  return math.max(0, PICKS_TOP + n * PICK_H + 4 - FORM_ROW2)
-end
 
 -- The form card at the cards' top and the cards under it (formShift lower while the form is open), from u.layout.
 local function placeBoard()
   local B = u.layout
   if not (B and u.form) then return end
   local f = u.form
-  local extra = picksExtra()
-  local row2 = FORM_ROW2 + extra
+  local row2 = FORM_ROW2
   f.panel:ClearAllPoints()
   f.panel:SetPoint("TOPLEFT", u.board, "TOPLEFT", 0, -B.cardsTop)
-  f.panel:SetSize(B.formW, B.formH + extra)
+  f.panel:SetSize(B.formW, B.formH)
   f.mats:ClearAllPoints()
   f.mats:SetPoint("LEFT", f.panel, "TOPLEFT", FORM_COL.item, -(row2 + 11))
   f.cancel:ClearAllPoints()
@@ -442,23 +417,15 @@ local function placeBoard()
   f.note:SetWidth(f.noteGrows and B.noteW or math.min(230, B.noteW))
   f.post:ClearAllPoints()
   f.post:SetPoint("TOPLEFT", f.panel, "TOPLEFT", B.postX, -row2)
-  local top = B.cardsTop + (state.formOpen and (B.formShift + extra) or 0)
+  local top = B.cardsTop + (state.formOpen and B.formShift or 0)
   u.scroll:ClearAllPoints()
-  if u.list then
-    -- Kit.List's box is its holder minus 16 px for the bar, so a holder areaW + 16 wide gives a box exactly areaW
-    u.scroll:SetPoint("TOPLEFT", u.board, "TOPLEFT", 2, -top)
-    u.scroll:SetPoint("BOTTOMRIGHT", u.board, "BOTTOMRIGHT", 18, 0)
-  else
-    u.scroll:SetPoint("TOPLEFT", u.board, "TOPLEFT", 0, -top)
-    u.scroll:SetPoint("BOTTOMRIGHT", u.board, "BOTTOMRIGHT", -24, 0)
-  end
+  -- Kit.List's box is its holder minus 16 px for the bar, so a holder areaW + 16 wide gives a box exactly areaW
+  u.scroll:SetPoint("TOPLEFT", u.board, "TOPLEFT", 2, -top)
+  u.scroll:SetPoint("BOTTOMRIGHT", u.board, "BOTTOMRIGHT", 18, 0)
 end
 
 local function drawBoard()
   if not u.board then return end
-  if u.lists then
-    for _, l in ipairs(LISTS) do markSelected(u.lists[l.key], not state.formOpen and state.list == l.key) end
-  end
   -- the form opens on top of the list: the cards stay drawn under it
   placeBoard()
   if state.formOpen then u.form.panel:Show() else u.form.panel:Hide() end
@@ -509,13 +476,15 @@ end
 
 local CRAFTER_ROW_H = 40
 local CRAFTER_ROWS = 50 -- rows drawn at most; the status line says how many more match
-local CHIP_W, CHIP_H, CHIPS_PER_LINE = 120, 20, 5
-local STAR_W, WHISPER_W = 22, 80
+local STAR_W, WHISPER_W, ASK_W, ASK_H = 22, 80, 96, 18
 local STAR_ON, STAR_OFF = "|cffffd100*|r", "|cff606060*|r"
 local SEARCH_W = 220
 local SEARCH_HINT = "Item, recipe, profession or name"
 
 local cstate = { query = "", prof = nil, online = false, chips = nil, chipIndex = nil, chipIds = {} }
+-- #230: the crafter card (cc.build, cc.draw, after the cooldowns tab); cstate.card is the open card's key, cstate.cardQuery
+-- its search
+local cc = { ROW = 22, handles = {} }
 
 -- The chips table handed to CraftView.Search. Search caches per chips table, so a change makes a new one.
 local function crafterChips()
@@ -537,62 +506,25 @@ end
 
 local drawCrafters
 
-local function crafterRow(i)
-  local cu = u.crafters
-  local h = cu.rows[i]
-  if h then return h end
-  local row = CraftCompat.CreateFrame("Frame", nil, cu.content)
-  local y = -(i - 1) * CRAFTER_ROW_H
-  row:SetHeight(CRAFTER_ROW_H)
-  row:SetPoint("TOPLEFT", 0, y)
-  row:SetPoint("TOPRIGHT", 0, y)
-  row.name = label(row, "", "GameFontHighlight") -- the first text under the row: the crafter's name
-  row.name:SetPoint("TOPLEFT", STAR_W + 8, -3)
-  row.detail = label(row, "", "GameFontHighlightSmall")
-  row.detail:SetPoint("LEFT", row.name, "RIGHT", 8, 0)
-  row.detail:SetPoint("RIGHT", row, "RIGHT", -(WHISPER_W + 8), 0)
-  row.detail:SetWordWrap(false)
-  row.icon = row:CreateTexture(nil, "ARTWORK")
-  row.icon:SetSize(16, 16)
-  row.icon:SetPoint("TOPLEFT", STAR_W + 8, -21)
-  row.item = label(row, "", "GameFontHighlightSmall")
-  row.item:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
-  row.item:SetPoint("RIGHT", row, "RIGHT", -(WHISPER_W + 8), 0)
-  row.item:SetWordWrap(false)
-  local star = flatButton(row, STAR_OFF, STAR_W, STAR_W)
-  star:SetPoint("TOPLEFT", 2, -3)
-  star:SetScript("OnClick", function(self)
-    CraftHost.Safe(function()
-      if not self.key then return end
-      if CraftHost.DemoInert() then return end -- no favourite write for a made-up crafter
-      local favs = CraftCompat.DB().favourites
-      favs[self.key] = (not favs[self.key]) and true or nil
-      chipsChanged()
-      drawCrafters()
-    end)
-  end)
-  local whisper = panelButton(row, "Whisper", WHISPER_W)
-  whisper:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-  whisper:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.Whisper, self.name, self.link) end)
-  h = { frame = row, star = star, whisper = whisper }
-  cu.rows[i] = h
-  return h
-end
-
--- The first matched recipe of a row: its item (icon, quality colour, link) or its recipe name. An uncached item
--- reads "item <id>" with the unknown icon and is asked for while asked < ITEM_REQUESTS.
+-- The first matched recipe of a row: its item (icon, quality colour, link) or its recipe name, and Ask for this for
+-- it (hidden without a hit). An uncached item reads "item <id>" with the unknown icon and is asked for while
+-- asked < ITEM_REQUESTS.
 local function drawHit(row, r, nm, asked)
   local hit = r.hits and r.hits[1]
   local link
+  row.ask.what, row.ask.name = nil, nil
   if not hit then
     row.icon:Hide()
     row.item:SetText("")
+    row.ask:Hide()
     return nil, asked
   end
+  row.ask:Show()
   local text
   if hit.item then
     local name, quality, icon
     name, quality, icon, link = CraftCompat.ItemInfo(hit.item)
+    row.ask.what, row.ask.name = "i" .. hit.item, name or nm.items[hit.item] or ("item " .. hit.item)
     if not name and asked < ITEM_REQUESTS then
       asked = asked + 1
       CraftCompat.RequestItem(hit.item)
@@ -604,33 +536,11 @@ local function drawHit(row, r, nm, asked)
   else
     row.icon:Hide()
     text = CraftView.RecipeLabel(hit.spell, nm)
+    row.ask.what, row.ask.name = "s" .. hit.spell, text
   end
   if #r.hits > 1 then text = text .. "  (+" .. (#r.hits - 1) .. " more)" end
   row.item:SetText(text)
   return link, asked
-end
-
-local function drawCrafterRow(i, r, ctx)
-  local h = crafterRow(i)
-  local row = h.frame
-  h.key, h.prof = r.key, r.prof
-  local m, rec = ctx.roster[r.key], ctx.dir[r.key]
-  local cr, cg, cb = CraftCompat.ClassColor(m and m.class)
-  if not cr then cr, cg, cb = CraftCompat.ClassColor(rec and rec.class) end
-  row.name:SetText(CraftView.SafeText(r.name)) -- names come from other players' messages (d377)
-  row.name:SetTextColor(cr or 1, cg or 1, cb or 1)
-  local rank = tostring(r.rank) .. (r.max and ("/" .. tostring(r.max)) or "")
-  local parts = { CraftView.ProfessionName(r.prof) .. " " .. rank, CraftView.LastSeen(r.seen, ctx.now, r.online) }
-  if not r.shared then parts[#parts + 1] = "recipes not shared" end
-  if r.own then parts[#parts + 1] = "your character" end
-  row.detail:SetText(table.concat(parts, ", "))
-  local link
-  link, ctx.asked = drawHit(row, r, ctx.names, ctx.asked)
-  h.star.key = r.key
-  h.star:SetText(r.fav and STAR_ON or STAR_OFF)
-  h.whisper.name, h.whisper.link = r.name, link
-  if r.own then h.whisper:Hide() else h.whisper:Show() end
-  row:Show()
 end
 
 -- ---------- crafter rows in the kit list (cu.list) ----------
@@ -665,22 +575,26 @@ local function buildRow(frame)
   h.star:SetScript("OnClick", function(self) CraftHost.Safe(starClick, self) end)
   h.class = frame:CreateTexture(nil, "ARTWORK")
   h.class:SetSize(16, 16)
-  h.name = label(frame, "", "GameFontHighlight")
+  h.name = label(frame, "", "highlight")
   h.name:SetWordWrap(false)
   h.profIcon = frame:CreateTexture(nil, "ARTWORK")
   h.profIcon:SetSize(16, 16)
-  h.profText = label(frame, "", "GameFontHighlightSmall")
+  h.profText = label(frame, "", "highlightSmall")
   h.profText:SetPoint("LEFT", h.profIcon, "RIGHT", 4, 0)
-  h.seen = label(frame, "", "GameFontHighlightSmall")
-  h.icon = frame:CreateTexture(nil, "ARTWORK") -- drawHit's icon and item, as today's row
+  h.seen = label(frame, "", "highlightSmall")
+  h.icon = frame:CreateTexture(nil, "ARTWORK") -- drawHit's icon and item
   h.icon:SetSize(16, 16)
-  h.item = label(frame, "", "GameFontHighlightSmall")
+  h.item = label(frame, "", "highlightSmall")
   h.item:SetWordWrap(false)
-  h.tags = label(frame, "", "GameFontHighlightSmall")
-  h.whisper = panelButton(frame, "Whisper", WHISPER_W)
+  h.tags = label(frame, "", "highlightSmall")
+  h.whisper = CraftHost.Button(frame, "Whisper", WHISPER_W)
   h.whisper:SetPoint("RIGHT", frame, "RIGHT", -4, 0)
   h.whisper:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.Whisper, self.name, self.link) end)
+  h.ask = CraftHost.Button(frame, "Ask for this", ASK_W) -- #229 (o83): line 2, left of Whisper, under last seen
+  h.ask:SetHeight(ASK_H)
+  h.ask:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.AskFor, self.what, self.name) end)
   CraftHost.ListHover(frame, HIGHLIGHT)
+  frame:SetScript("OnClick", function() CraftHost.Safe(cc.open, h.key) end) -- #230: the crafter's card
   frame.h = h
   local cu = u.crafters
   cu.rows[#cu.rows + 1] = h
@@ -706,16 +620,18 @@ local function initRow(frame, r)
   h.icon:SetPoint("TOPLEFT", L.nameX, -L.line2Y)
   h.tags:ClearAllPoints()
   h.tags:SetPoint("TOPLEFT", L.profX, -L.line2Y)
+  h.ask:ClearAllPoints()
+  h.ask:SetPoint("TOPRIGHT", frame, "TOPRIGHT", L.askRight, -L.askY)
   -- texts and colours, every field fresh (a recycled frame keeps nothing of its last row)
   local token, cr, cg, cb = crafterClass(ctx.roster[r.key], ctx.dir[r.key])
   h.class:Show()
   CraftHost.ClassIcon(h.class, token)
   h.name:SetText(CraftView.SafeText(r.name)) -- names come from other players' messages (d377)
-  h.name:SetTextColor(cr or 1, cg or 1, cb or 1)
+  setColour(h.name, cr and { cr, cg, cb } or WHITE)
   h.profIcon:SetTexture(CraftHost.ProfessionIcon(r.prof))
   h.profText:SetText(CraftView.ProfessionName(r.prof) .. " " .. rankText(r.rank, r.max))
   h.seen:SetText(CraftView.LastSeen(r.seen, ctx.now, r.online))
-  if r.online then h.seen:SetTextColor(CraftHost.Green()) else h.seen:SetTextColor(1, 1, 1) end
+  if r.online then h.seen:SetTextColor(CraftHost.Green()) else setColour(h.seen, WHITE) end
   local tags = {}
   if not r.shared then tags[#tags + 1] = "recipes not shared" end
   if r.own then tags[#tags + 1] = "your character" end
@@ -727,7 +643,7 @@ local function initRow(frame, r)
   if #tags > 0 then
     h.item:SetPoint("RIGHT", frame, "LEFT", L.profX - 6, 0)
   else
-    h.item:SetPoint("RIGHT", h.whisper, "LEFT", -8, 0)
+    h.item:SetPoint("RIGHT", h.ask:IsShown() and h.ask or h.whisper, "LEFT", -8, 0)
   end
   h.star.key = r.key
   if rawget(h.star, "isStar") then CraftHost.SetFavourite(h.star, r.fav) else h.star:SetText(r.fav and STAR_ON or STAR_OFF) end
@@ -743,63 +659,44 @@ local function listRows(rows, n)
     h.key, h.prof = nil, nil
     h.star.key = nil
     h.whisper.name, h.whisper.link = nil, nil
+    h.ask.what, h.ask.name = nil, nil
   end
   local shown = {}
   for i = 1, n do shown[i] = rows[i] end
   cu.list:SetRows(shown, true)
 end
 
--- The status line and the list container: under the chip lines when the chips are shown (cstate.chipTop, set by
--- drawProfChips), else where u.clayout says. Moves frames only.
+-- The status line and the list container where u.clayout says. Moves frames only.
 local function placeCrafterList()
   local cu, L = u.crafters, u.clayout
-  local statusY, listY
-  if cstate.chipTop then
-    statusY, listY = cstate.chipTop - 2, cstate.chipTop - 20
-  elseif L then
-    statusY, listY = -L.statusY, -L.listTop
-  else
-    return
-  end
+  if not L then return end
   cu.status:ClearAllPoints()
-  cu.status:SetPoint("TOPLEFT", 4, statusY)
+  cu.status:SetPoint("TOPLEFT", 4, -L.statusY)
   cu.status:SetPoint("RIGHT", cu.panel, "RIGHT", -4, 0)
-  if cu.holder then
-    cu.holder:ClearAllPoints()
-    cu.holder:SetPoint("TOPLEFT", 0, listY)
-    cu.holder:SetPoint("BOTTOMLEFT", 0, 0)
-    if L then cu.holder:SetWidth(L.rowW + 16) end -- the area's width; Kit.List keeps 16 of it for the bar
-  else
-    cu.scroll:ClearAllPoints()
-    cu.scroll:SetPoint("TOPLEFT", 0, listY)
-    cu.scroll:SetPoint("BOTTOMRIGHT", -24, 0)
-  end
+  cu.holder:ClearAllPoints()
+  cu.holder:SetPoint("TOPLEFT", 0, -L.listTop)
+  cu.holder:SetPoint("BOTTOMLEFT", 0, 0)
+  cu.holder:SetWidth(L.rowW + 16) -- the area's width; Kit.List keeps 16 of it for the bar
 end
 
--- The filter row from u.clayout (relayout): search box, profession dropdown (or the chips' place under it), Online now.
+-- The filter row from u.clayout (relayout): search box, profession dropdown, Online now.
 local function placeCrafters()
   local cu, L = u.crafters, u.clayout
   if not (cu and L) then return end
   cu.search:ClearAllPoints()
-  if cu.searchBox then
-    cu.search:SetPoint("TOPLEFT", L.searchX, -L.searchY)
-    cu.search:SetWidth(L.searchW)
-  else
-    cu.search:SetPoint("TOPLEFT", L.searchX + 3, -L.searchY) -- InputBoxTemplate's left border sits outside the box
-  end
-  if cu.profMenu then
-    cu.profMenu:ClearAllPoints()
-    cu.profMenu:SetPoint("TOPLEFT", L.dropX, -L.searchY + 1) -- 25 tall, centred on the 22-tall search box
-    cu.profMenu:SetWidth(L.dropW)
-  end
+  cu.search:SetPoint("TOPLEFT", L.searchX, -L.searchY)
+  cu.search:SetWidth(L.searchW)
+  cu.profMenu:ClearAllPoints()
+  cu.profMenu:SetPoint("TOPLEFT", L.dropX, -L.searchY + 1) -- 25 tall, centred on the 22-tall search box
+  cu.profMenu:SetWidth(L.dropW)
   cu.online:ClearAllPoints()
-  cu.online:SetPoint("TOPLEFT", L.checkX, cu.onlineCheck and (-L.searchY + 3) or -L.searchY) -- the checkbox is 29 tall
+  cu.online:SetPoint("TOPLEFT", L.checkX, -L.searchY + 3) -- the checkbox is 29 tall
   placeCrafterList()
-  if cu.list then cu.list:Refresh() end -- the shown rows' columns from the new layout, no frame made
+  cu.list:Refresh() -- the shown rows' columns from the new layout, no frame made
 end
 
 -- The professions in the index in today's order (by name), worked out again only when the index changes; a chosen
--- profession that left the index is dropped (chips and dropdown alike). True when the index changed.
+-- profession that left the index is dropped. True when the index changed.
 local function profIds(index)
   if cstate.chipIndex == index then return false end
   cstate.chipIndex = index
@@ -844,88 +741,33 @@ local function profMenu(_, root)
   end
 end
 
--- One chip per profession in the index (the dropdown's fallback), laid out again only when the index changes.
-local function drawProfChips(changed, counts)
-  local cu = u.crafters
-  if changed then
-    local ids = cstate.chipIds
-    for _, b in pairs(cu.profs) do b:Hide() end
-    for i, id in ipairs(ids) do
-      local b = cu.profs[id]
-      if not b then
-        b = flatButton(cu.panel, "", CHIP_W, CHIP_H)
-        b:SetScript("OnClick", function()
-          CraftHost.Safe(function()
-            cstate.prof = (cstate.prof ~= id) and id or nil
-            chipsChanged()
-            drawCrafters()
-          end)
-        end)
-        cu.profs[id] = b
-      end
-      local col, line = (i - 1) % CHIPS_PER_LINE, math.floor((i - 1) / CHIPS_PER_LINE)
-      b:ClearAllPoints()
-      b:SetPoint("TOPLEFT", col * (CHIP_W + 4), -(BUTTON_H + 6) - line * (CHIP_H + 4))
-      b:Show()
-    end
-    local lines = math.ceil(#ids / CHIPS_PER_LINE)
-    cstate.chipTop = -(BUTTON_H + 6) - lines * (CHIP_H + 4)
-    placeCrafterList()
-  end
-  for _, id in ipairs(cstate.chipIds) do
-    local b = cu.profs[id]
-    b:SetText(profText(id, counts))
-    markSelected(b, cstate.prof == id)
-  end
-end
-
--- The profession filter (dropdown text, else chips) and Online now with this draw's counts. An open menu stays open
--- and keeps the counts it opened with until it is opened again.
-local function drawFilters(changed, counts)
+-- The profession dropdown's text and Online now with this draw's counts. An open menu stays open and keeps the
+-- counts it opened with until it is opened again.
+local function drawFilters(counts)
   local cu = u.crafters
   cstate.counts = counts
-  if cu.profMenu then
-    CraftHost.DropdownText(cu.profMenu, profText(cstate.prof, counts))
-  else
-    drawProfChips(changed, counts)
-  end
-  local online = "Online now (" .. tostring(counts.online or 0) .. ")"
-  if cu.onlineCheck then
-    cu.online:SetChecked(cstate.online)
-    cu.online.label:SetText(online)
-  else
-    markSelected(cu.online, cstate.online)
-    cu.online:SetText(online)
-  end
+  CraftHost.DropdownText(cu.profMenu, profText(cstate.prof, counts))
+  cu.online:SetChecked(cstate.online)
+  cu.online.label:SetText("Online now (" .. tostring(counts.online or 0) .. ")")
 end
 
 drawCrafters = function()
   local cu = u.crafters
   if not cu then return end
+  if cstate.card and cc.draw() then return end
+  cc.show(false)
   local index = crafterIndex()
   local nm = names()
-  local changed = profIds(index)
+  profIds(index)
   local chips = crafterChips()
   local rows, counts = CraftView.Search(index, nm, cstate.query, chips)
-  drawFilters(changed, counts)
+  drawFilters(counts)
   local v = view()
   local ctx = { now = CraftCompat.Now(), roster = v.roster, dir = v.crafters, names = nm,
                 asked = 0 }
   cstate.draw = ctx -- read by initRow, also when the box scrolls between draws
   local n = math.min(#rows, CRAFTER_ROWS)
-  if cu.list then
-    listRows(rows, n)
-  else
-    for i = 1, n do drawCrafterRow(i, rows[i], ctx) end
-    for i = n + 1, #cu.rows do -- a hidden row keeps no name from an earlier draw (a demo crafter after /gsync demo off)
-      local row = cu.rows[i].frame
-      row.name:SetText("")
-      row.detail:SetText("")
-      row.item:SetText("")
-      row:Hide()
-    end
-    cu.content:SetHeight(math.max(1, n * CRAFTER_ROW_H))
-  end
+  listRows(rows, n)
   if #rows == 0 then
     cu.status:SetText(cstate.query == "" and "No crafters known yet." or "No crafter matches that.")
   elseif #rows > n then
@@ -935,17 +777,8 @@ drawCrafters = function()
   end
 end
 
-local function scrollList(p)
-  local scroll = CraftCompat.CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
-  local content = CraftCompat.CreateFrame("Frame", nil, scroll)
-  content:SetSize(400, 1)
-  scroll:SetScrollChild(content)
-  scroll:SetScript("OnSizeChanged", function(_, w) if type(w) == "number" and w > 0 then content:SetWidth(w) end end)
-  return scroll, content
-end
-
 local function buildCrafters(p)
-  local cu = { panel = p, profs = {}, rows = {} }
+  local cu = { panel = p, rows = {} }
   u.crafters = cu
   local function searchChanged(self)
     local q = textOf(self)
@@ -953,54 +786,34 @@ local function buildCrafters(p)
     cstate.query = q
     drawCrafters()
   end
-  -- Search: the game's search box (its own scripts kept, so hooked), else today's box with the hint beside it
-  cu.search = CraftHost.SearchBox(p, SEARCH_W, SEARCH_HINT)
-  if cu.search then
-    cu.searchBox = true
-    cu.search:SetAutoFocus(false)
-    cu.search:SetMaxLetters(60)
-    cu.search:HookScript("OnTextChanged", function(self) CraftHost.Safe(searchChanged, self) end)
-    -- Escape also closes an open profession menu
-    cu.search:HookScript("OnEscapePressed", function(self)
-      CraftHost.Safe(function() CraftHost.CloseDropdown(cu.profMenu) self:ClearFocus() end)
-    end)
-  else
-    cu.search = editBox(p, SEARCH_W, 60)
-    cu.search:SetScript("OnTextChanged", function(self) CraftHost.Safe(searchChanged, self) end)
-    local hint = label(p, SEARCH_HINT, "GameFontDisableSmall")
-    hint:SetPoint("LEFT", cu.search, "RIGHT", 8, 0)
-  end
+  -- Search: the game's search box (its own scripts kept, so hooked)
+  cu.search = need(CraftHost.SearchBox(p, SEARCH_W, SEARCH_HINT))
+  cu.search:SetAutoFocus(false)
+  cu.search:SetMaxLetters(60)
+  cu.search:HookScript("OnTextChanged", function(self) CraftHost.Safe(searchChanged, self) end)
+  -- Escape also closes an open profession menu
+  cu.search:HookScript("OnEscapePressed", function(self)
+    CraftHost.Safe(function() CraftHost.CloseDropdown(cu.profMenu) self:ClearFocus() end)
+  end)
   if cstate.query ~= "" then cu.search:SetText(cstate.query) end -- a search row's name, set before the page was built
-  -- Profession: the game's dropdown with a radio per profession and its count, else the chips (drawProfChips)
-  cu.profMenu = CraftHost.Dropdown(p, 190, profMenu)
-  -- Online now: the game's checkbox with the count in its label, else today's chip button
-  cu.online = CraftHost.Checkbox(p, "Online now")
-  if cu.online then
-    cu.onlineCheck = true
-    cu.online:SetChecked(cstate.online)
-    cu.online:SetScript("OnClick", function(self)
-      CraftHost.Safe(function() setOnline(self:GetChecked() == true) end)
-    end)
-  else
-    cu.online = flatButton(p, "Online now", CHIP_W, CHIP_H)
-    cu.online:SetScript("OnClick", function() CraftHost.Safe(setOnline, not cstate.online) end)
-  end
-  cu.status = label(p, "", "GameFontHighlightSmall")
+  -- Profession: the game's dropdown with a radio per profession and its count
+  cu.profMenu = need(CraftHost.Dropdown(p, 190, profMenu))
+  -- Online now: the game's checkbox with the count in its label
+  cu.online = need(CraftHost.Checkbox(p, "Online now"))
+  cu.online:SetChecked(cstate.online)
+  cu.online:SetScript("OnClick", function(self)
+    CraftHost.Safe(function() setOnline(self:GetChecked() == true) end)
+  end)
+  cu.status = label(p, "", "highlightSmall")
   cu.status:SetWordWrap(false)
-  -- Rows: the kit list (WowScrollBoxList + MinimalScrollBar) in a holder the area's width, else today's scroll frame
+  -- Rows: the kit list (WowScrollBoxList + MinimalScrollBar) in a holder the area's width
   cu.holder = CraftCompat.CreateFrame("Frame", nil, p)
-  cu.list = CraftHost.List(cu.holder, CRAFTER_ROW_H, buildRow, initRow)
-  if not cu.list then
-    cu.holder:Hide()
-    cu.holder = nil
-    cu.scroll, cu.content = scrollList(p)
-  end
+  cu.list = need(CraftHost.List(cu.holder, CRAFTER_ROW_H, buildRow, initRow))
+  cc.build(p)
 end
 
 -- ---------- recipes tab ----------
 
-local BOOK_W, BOOK_ROW_H, INDENT = 230, 18, 14
-local DETAIL_LINES = 24
 local BOOK_CARD_W, BOOK_INSET, BOOK_LIST_ROW_H = 220, 8, 22 -- the modern book: a card, the kit list inset 8, rows 22
 local BOOK_LIST_W = BOOK_CARD_W - 2 * BOOK_INSET - 16 -- a row: the list's box (Kit.List keeps 16 for the bar)
 
@@ -1016,26 +829,6 @@ local function recipeBook()
 end
 
 local drawRecipes
-
-local function bookRow(i)
-  local ru = u.recipes
-  local b = ru.rows[i]
-  if b then return b end
-  b = flatButton(ru.content, "", BOOK_W - 28, BOOK_ROW_H - 1)
-  b:SetPoint("TOPLEFT", 0, -(i - 1) * BOOK_ROW_H)
-  b:SetScript("OnClick", function(self)
-    CraftHost.Safe(function()
-      if self.kind == "prof" then
-        rstate.open[self.prof] = not rstate.open[self.prof] or nil
-      elseif self.kind == "recipe" then
-        rstate.prof, rstate.spell = self.prof, self.spell
-      end
-      drawRecipes()
-    end)
-  end)
-  ru.rows[i] = b
-  return b
-end
 
 -- ---------- the book in the kit list (ru.list) ----------
 -- The box owns its frames: buildBookRow runs once per frame, initBookRow every time the box shows a row, so it sets
@@ -1102,19 +895,10 @@ end
 -- The book card from u.rlayout (relayout): bookW x bookH at the area's top left. Moves frames only.
 local function placeBook()
   local ru, L = u.recipes, u.rlayout
-  if not (ru and ru.card and L) then return end
+  if not (ru and L) then return end
   ru.card:ClearAllPoints()
   ru.card:SetPoint("TOPLEFT", L.bookX, -L.bookY)
   ru.card:SetSize(L.bookW, L.bookH)
-end
-
-local function placeText(b, x)
-  local fs = b:GetFontString()
-  if fs then
-    fs:ClearAllPoints()
-    fs:SetPoint("LEFT", x, 0)
-    fs:SetJustifyH("LEFT")
-  end
 end
 
 -- ---------- the detail card (ru.detailCard) ----------
@@ -1124,7 +908,7 @@ end
 -- The detail card from u.rlayout (relayout): detailW x detailH beside the book. Moves frames only.
 local function placeDetail()
   local ru, L = u.recipes, u.rlayout
-  if not (ru and ru.detailCard and L) then return end
+  if not (ru and L) then return end
   ru.detailCard:ClearAllPoints()
   ru.detailCard:SetPoint("TOPLEFT", L.detailX, 0)
   ru.detailCard:SetSize(L.detailW, L.detailH)
@@ -1147,12 +931,19 @@ local function hideDetail(d)
   end
   for _, r in ipairs({ d.pick, d.icon, d.name, d.sub, d.makesLabel, d.makesIcon, d.makesText, d.knownLabel,
                        d.knownMore, d.reagentsLabel, d.reagentsMore }) do off(r) end
+  d.ask:Hide()
+  d.ask.what, d.ask.name = nil, nil
   if d.divider then d.divider:Hide() end
-  for _, l in ipairs(d.known) do off(l.icon) off(l.name) off(l.rank) off(l.seen) end
+  for _, l in ipairs(d.known) do
+    off(l.icon) off(l.name) off(l.rank) off(l.seen)
+    l.whisper:Hide()
+    l.whisper.name, l.whisper.item = nil, nil
+  end
   for _, l in ipairs(d.reagents) do off(l.icon) off(l.text) end
 end
 
 local D_X, D_LINE_X = 12, 36 -- the card's left pad; a Known by name after its class icon
+local KNOWN_WHISPER_W = 60
 local KNOWN_POOL, REAGENT_POOL = 39, 8 -- lines built once; DetailFit counts the "(+N more)" line in them
 
 -- One point, the old ones cleared (a draw re-places the same regions).
@@ -1179,6 +970,13 @@ local function drawCard(prof, sel, known, nm)
   end
   d.icon:SetTexture(cell and cell.icon or CraftHost.ProfessionIcon(prof))
   d.icon:Show()
+  if sel.item then
+    local name = CraftCompat.ItemInfo(sel.item)
+    d.ask.what, d.ask.name = "i" .. sel.item, name or nm.items[sel.item] or ("item " .. sel.item)
+  else
+    d.ask.what, d.ask.name = "s" .. sel.spell, sel.text
+  end
+  d.ask:Show()
   d.name:SetText(sel.text)
   d.name:Show()
   d.sub:SetText(CraftView.ProfessionName(prof) .. DOT .. "known by " .. #known)
@@ -1214,7 +1012,8 @@ local function drawCard(prof, sel, known, nm)
   at(d.knownLabel, "TOPLEFT", card, "TOPLEFT", D_X, -fit.knownY)
   d.knownLabel:Show()
   local map, v, now = entryMap(rstate.index), view(), CraftCompat.Now()
-  local rankRight, seenRight = L and L.rankRight or -130, L and L.seenRight or -12
+  local rankRight, seenRight = L and L.rankRight or -168, L and L.seenRight or -78
+  local whisperRight, myKeys = L and L.whisperRight or -12, CraftHost.MyKeys()
   for i = 1, fit.knownLines do
     local k, l = known[i], d.known[i]
     local y = fit.knownY + 18 + (i - 1) * 18
@@ -1228,20 +1027,27 @@ local function drawCard(prof, sel, known, nm)
     l.rank:Show()
     at(l.seen, "TOPRIGHT", card, "TOPRIGHT", seenRight, -(y + 2))
     l.seen:SetText(e and CraftView.LastSeen(e.seen, now, e.online) or "")
-    if e and e.online then l.seen:SetTextColor(CraftHost.Green()) else l.seen:SetTextColor(1, 1, 1) end
+    if e and e.online then l.seen:SetTextColor(CraftHost.Green()) else setColour(l.seen, WHITE) end
     l.seen:Show()
     at(l.name, "TOPLEFT", card, "TOPLEFT", D_LINE_X, -(y + 2))
     l.name:SetPoint("RIGHT", l.rank, "LEFT", -8, 0)
     l.name:SetText(CraftView.SafeText(k.text)) -- names come from other players' messages (d377)
-    l.name:SetTextColor(cr or 1, cg or 1, cb or 1)
+    setColour(l.name, cr and { cr, cg, cb } or WHITE)
     l.name:Show()
+    -- #229 (o81): Whisper by the roster's name, with the item link; none for my own characters or a leaver
+    local row = v.roster and v.roster[k.key]
+    if not myKeys[k.key] and type(row) == "table" and type(row.name) == "string" then
+      at(l.whisper, "TOPRIGHT", card, "TOPRIGHT", whisperRight, -y)
+      l.whisper.name, l.whisper.item = row.name, sel.item
+      l.whisper:Show()
+    end
   end
   if fit.knownMore > 0 then
     at(d.knownMore, "TOPLEFT", card, "TOPLEFT", D_LINE_X, -(fit.knownY + 18 + fit.knownLines * 18 + 2))
     d.knownMore:SetText("(+" .. fit.knownMore .. " more)")
     d.knownMore:Show()
   end
-  -- Reagents: icon 24 and today's line text, or the no-reagents line
+  -- Reagents: icon 24 and the line text, or the no-reagents line
   d.reagentsLabel:SetText("Reagents")
   at(d.reagentsLabel, "TOPLEFT", card, "TOPLEFT", D_X, -fit.reagentsY)
   d.reagentsLabel:Show()
@@ -1281,15 +1087,18 @@ local function buildDetail(card)
     t:SetSize(size, size)
     return t
   end
-  d.pick = text("GameFontDisable")
+  d.pick = text("disable")
   d.pick:SetPoint("TOPLEFT", card, "TOPLEFT", D_X, -12)
   d.pick:SetPoint("RIGHT", card, "RIGHT", -D_X, 0)
   d.icon = tex(36)
   d.icon:SetPoint("TOPLEFT", card, "TOPLEFT", D_X, -10)
-  d.name = text("GameFontNormalLarge", false)
+  d.ask = CraftHost.Button(card, "Ask for this", ASK_W) -- #229 (o83)
+  d.ask:SetPoint("TOPRIGHT", card, "TOPRIGHT", -D_X, -10)
+  d.ask:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.AskFor, self.what, self.name) end)
+  d.name = text("large", false)
   d.name:SetPoint("TOPLEFT", card, "TOPLEFT", D_X + 44, -12)
-  d.name:SetPoint("RIGHT", card, "RIGHT", -D_X, 0)
-  d.sub = text("GameFontHighlightSmall", false)
+  d.name:SetPoint("RIGHT", d.ask, "LEFT", -8, 0)
+  d.sub = text("highlightSmall", false)
   d.sub:SetPoint("TOPLEFT", card, "TOPLEFT", D_X + 44, -32)
   d.sub:SetPoint("RIGHT", card, "RIGHT", -D_X, 0)
   d.divider = CraftHost.Divider(card)
@@ -1297,35 +1106,40 @@ local function buildDetail(card)
     d.divider:SetPoint("TOPLEFT", card, "TOPLEFT", D_X, -52)
     d.divider:SetPoint("TOPRIGHT", card, "TOPRIGHT", -D_X, -52)
   end
-  d.makesLabel = text("GameFontNormalSmall")
+  d.makesLabel = text("small")
   d.makesIcon = tex(24)
-  d.makesText = text("GameFontHighlight", false)
+  d.makesText = text("highlight", false)
   d.makesText:SetPoint("LEFT", d.makesIcon, "RIGHT", 6, 0)
   d.makesText:SetPoint("RIGHT", card, "RIGHT", -D_X, 0)
-  d.knownLabel = text("GameFontNormalSmall")
+  d.knownLabel = text("small")
   for i = 1, KNOWN_POOL do
-    local l = { icon = tex(16), name = text("GameFontHighlightSmall", false) }
-    l.rank = text("GameFontHighlightSmall", false)
-    l.rank:SetWidth(70)
+    local l = { icon = tex(16), name = text("highlightSmall", false) }
+    l.rank = text("highlightSmall", false)
+    l.rank:SetWidth(50)
     l.rank:SetJustifyH("RIGHT")
-    l.seen = text("GameFontHighlightSmall", false)
-    l.seen:SetWidth(110)
+    l.seen = text("highlightSmall", false)
+    l.seen:SetWidth(84)
+    l.whisper = CraftHost.Button(card, "Whisper", KNOWN_WHISPER_W)
+    l.whisper:SetHeight(18) -- a Known by line is 18 tall
+    -- the link is read at the click: an item cached after the draw still goes into the tell
+    l.whisper:SetScript("OnClick", function(self)
+      CraftHost.Safe(function() CraftUI.Whisper(self.name, itemLink(self.item)) end)
+    end)
     l.seen:SetJustifyH("RIGHT")
     d.known[i] = l
   end
-  d.knownMore = text("GameFontDisableSmall")
-  d.reagentsLabel = text("GameFontNormalSmall")
+  d.knownMore = greyed(text("highlightSmall"))
+  d.reagentsLabel = text("small")
   for i = 1, REAGENT_POOL do
-    local l = { icon = tex(24), text = text("GameFontHighlightSmall", false) }
+    local l = { icon = tex(24), text = text("highlightSmall", false) }
     d.reagents[i] = l
   end
-  d.reagentsMore = text("GameFontDisableSmall")
+  d.reagentsMore = greyed(text("highlightSmall"))
   hideDetail(d)
   return d
 end
 
--- The selected recipe: what it makes, who knows it, and its reagents or the no-reagents line. On the card when there
--- is one; else today's lines on the panel.
+-- The selected recipe on the detail card: what it makes, who knows it, and its reagents or the no-reagents line.
 local function drawDetail(book, nm)
   local ru = u.recipes
   local prof, sel, inSel, known = nil, nil, false, {}
@@ -1342,47 +1156,7 @@ local function drawDetail(book, nm)
   end
   local L = u.rlayout -- the card size this draw is for; relayout redraws only when it changes
   ru.drawnW, ru.drawnH = L and L.detailW, L and L.detailH
-  if ru.detailCard then return drawCard(selProf, sel, known, nm) end
-  for i, k in ipairs(known) do known[i] = CraftView.SafeText(k.text) end
-  local out = {}
-  if not sel then
-    out[1] = { text = "Pick a profession, then a recipe, to see who knows it.", font = "GameFontDisable" }
-  else
-    out[#out + 1] = { text = sel.text, font = "GameFontNormal" }
-    if sel.item then
-      local name, quality = CraftCompat.ItemInfo(sel.item)
-      if not name then CraftCompat.RequestItem(sel.item) end
-      local cell = CraftView.ItemCell(sel.item, name, quality, nil)
-      out[#out + 1] = { text = "Makes |c" .. cell.color .. cell.text .. "|r" }
-    end
-    out[#out + 1] = { text = "Known by", font = "GameFontNormalSmall" }
-    out[#out + 1] = { text = table.concat(known, ", ") }
-    out[#out + 1] = { text = "Reagents", font = "GameFontNormalSmall" }
-    local reagents = CraftCompat.Reagents(sel.spell)
-    local rn = { items = {}, spells = {}, version = 0 }
-    local asked = 0
-    for _, g in ipairs(reagents or {}) do
-      local name = nm.items[g.itemID] or CraftCompat.ItemInfo(g.itemID)
-      if name then
-        rn.items[g.itemID] = name
-      elseif asked < ITEM_REQUESTS then
-        asked = asked + 1
-        CraftCompat.RequestItem(g.itemID)
-      end
-    end
-    for _, line in ipairs(CraftView.ReagentLines(reagents, rn)) do out[#out + 1] = { text = line } end
-  end
-  for i = 1, DETAIL_LINES do
-    local fs, o = ru.detail[i], out[i]
-    if o then
-      fs:SetFontObject(o.font or "GameFontHighlightSmall")
-      fs:SetText(o.text)
-      fs:Show()
-    else
-      fs:SetText("")
-      fs:Hide()
-    end
-  end
+  return drawCard(selProf, sel, known, nm)
 end
 
 drawRecipes = function()
@@ -1391,71 +1165,26 @@ drawRecipes = function()
   local nm = names()
   local book = recipeBook()
   rstate.draw = { asked = 0 } -- the item asks of this draw, read by initBookRow, also when the box scrolls
-  if ru.list then
-    listBook(book)
-  else
-    local n, prof = 0, nil
-    for _, r in ipairs(book) do
-      local show = r.kind == "prof" or (r.kind == "recipe" and rstate.open[prof])
-      if r.kind == "prof" then prof = r.prof end
-      if show then
-        n = n + 1
-        local b = bookRow(n)
-        b.kind, b.prof, b.spell = r.kind, prof, r.spell
-        b:SetText(r.text)
-        placeText(b, r.kind == "prof" and 4 or 4 + INDENT)
-        markSelected(b, r.kind == "recipe" and prof == rstate.prof and r.spell == rstate.spell)
-        b:Show()
-      end
-    end
-    for i = n + 1, #ru.rows do ru.rows[i]:Hide() end
-    ru.content:SetHeight(math.max(1, n * BOOK_ROW_H))
-  end
+  listBook(book)
   ru.empty:SetShown(#book == 0)
   drawDetail(book, nm)
 end
 
 local function buildRecipes(p)
-  local ru = { panel = p, rows = {}, detail = {}, handles = {} }
+  local ru = { panel = p, handles = {} }
   u.recipes = ru
-  -- The book: a card with the kit list (WowScrollBoxList + MinimalScrollBar) inside, placed by relayout (placeBook),
-  -- else today's scroll frame and flat buttons
-  ru.card = CraftHost.Card(p, BOOK_CARD_W, 1)
-  if ru.card then
-    ru.holder = CraftCompat.CreateFrame("Frame", nil, ru.card)
-    ru.holder:SetPoint("TOPLEFT", BOOK_INSET, -BOOK_INSET)
-    ru.holder:SetPoint("BOTTOMRIGHT", -BOOK_INSET, BOOK_INSET)
-    ru.list = CraftHost.List(ru.holder, BOOK_LIST_ROW_H, buildBookRow, initBookRow)
-    if not ru.list then
-      ru.card:Hide()
-      ru.card, ru.holder = nil, nil
-    end
-  end
-  if ru.list then
-    ru.empty = label(ru.card, "No shared recipes known yet.", "GameFontDisable")
-    ru.empty:SetPoint("TOPLEFT", 8, -8)
-  else
-    ru.scroll, ru.content = scrollList(p)
-    ru.scroll:SetPoint("TOPLEFT", 0, 0)
-    ru.scroll:SetPoint("BOTTOMLEFT", 0, 0)
-    ru.scroll:SetWidth(BOOK_W - 24)
-    ru.empty = label(p, "No shared recipes known yet.", "GameFontDisable")
-    ru.empty:SetPoint("TOPLEFT", 4, -4)
-  end
+  -- The book: a card with the kit list (WowScrollBoxList + MinimalScrollBar) inside, placed by relayout (placeBook)
+  ru.card = need(CraftHost.Card(p, BOOK_CARD_W, 1))
+  ru.holder = CraftCompat.CreateFrame("Frame", nil, ru.card)
+  ru.holder:SetPoint("TOPLEFT", BOOK_INSET, -BOOK_INSET)
+  ru.holder:SetPoint("BOTTOMRIGHT", -BOOK_INSET, BOOK_INSET)
+  ru.list = need(CraftHost.List(ru.holder, BOOK_LIST_ROW_H, buildBookRow, initBookRow))
+  ru.empty = label(ru.card, "No shared recipes known yet.", "disable")
+  ru.empty:SetPoint("TOPLEFT", 8, -8)
   ru.empty:Hide()
-  -- The detail card on both book paths, placed by relayout (placeDetail); without a card today's lines on the panel
-  ru.detailCard = CraftHost.Card(p, 1, 1)
-  if ru.detailCard then
-    ru.d = buildDetail(ru.detailCard)
-    return
-  end
-  for i = 1, DETAIL_LINES do
-    local fs = label(p, "", "GameFontHighlightSmall")
-    fs:SetPoint("TOPLEFT", BOOK_W + 8, -4 - (i - 1) * 18)
-    fs:SetPoint("RIGHT", p, "RIGHT", -4, 0)
-    fs:Hide()
-    ru.detail[i] = fs
-  end
+  -- The detail card beside the book, placed by relayout (placeDetail)
+  ru.detailCard = need(CraftHost.Card(p, 1, 1))
+  ru.d = buildDetail(ru.detailCard)
 end
 
 -- ---------- cooldowns tab ----------
@@ -1465,7 +1194,7 @@ end
 -- Ready now / Online now filter the rows and drop a group left empty. Read only: no EditBox, no write, no send.
 -- Everything lives in cd (CraftUI.lua is near LuaJIT's 200-local cap, f6626). The columns are offsets from the row's
 -- right edge, so a resize moves nothing but the panel. Kit.List has one extent (24): a 26 px header sits 1 px over
--- each neighbour. Without Kit.List the panel shows the summary and the counts, no rows.
+-- each neighbour.
 local cd = { ROW = 24, HDR = 26, READY = 130, AT = 96, LAST = 90, BTN = 76, HEAD_Y = 26, LIST_Y = 48, TICK = 60,
              state = { readyOnly = false, online = false }, boxes = {}, handles = {},
              COLUMN_TABS = "Interface\\FriendsFrame\\WhoFrame-ColumnTabs",
@@ -1488,23 +1217,17 @@ function cd.column(p, text)
   right:SetPoint("TOPRIGHT")
   mid:SetPoint("TOPLEFT", left, "TOPRIGHT")
   mid:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT")
-  label(h, text, "GameFontHighlightSmall"):SetPoint("LEFT", 8, 0)
+  label(h, text, "highlightSmall"):SetPoint("LEFT", 8, 0)
   return h
 end
 
--- Ready now / Online now: the game's checkbox (count in its label), else a chip button; key is cd.state's field.
+-- Ready now / Online now: the game's checkbox (count in its label); key is cd.state's field.
 function cd.check(p, x, key, text)
-  local b = CraftHost.Checkbox(p, text)
-  if b then
-    b:SetPoint("TOPLEFT", p, "TOPRIGHT", x, 3)
-    b:SetScript("OnClick", function(self)
-      CraftHost.Safe(function() cd.state[key] = self:GetChecked() == true cd.draw() end)
-    end)
-  else
-    b = flatButton(p, text, CHIP_W, CHIP_H)
-    b:SetPoint("TOPLEFT", p, "TOPRIGHT", x, 0)
-    b:SetScript("OnClick", function() CraftHost.Safe(function() cd.state[key] = not cd.state[key] cd.draw() end) end)
-  end
+  local b = need(CraftHost.Checkbox(p, text))
+  b:SetPoint("TOPLEFT", p, "TOPRIGHT", x, 3)
+  b:SetScript("OnClick", function(self)
+    CraftHost.Safe(function() cd.state[key] = self:GetChecked() == true cd.draw() end)
+  end)
   b.key, b.text0 = key, text
   cd.boxes[#cd.boxes + 1] = b
   return b
@@ -1546,25 +1269,25 @@ function cd.build(frame)
   h.icon = h.head:CreateTexture(nil, "ARTWORK")
   h.icon:SetSize(16, 16)
   h.icon:SetPoint("TOPLEFT", 21, -5)
-  h.label = label(h.head, "", "GameFontNormal")
+  h.label = label(h.head, "", "normal")
   h.label:SetPoint("TOPLEFT", 43, -8)
-  h.count = label(h.head, "", "GameFontHighlightSmall")
+  h.count = label(h.head, "", "highlightSmall")
   h.count:SetPoint("TOPRIGHT", -21, -8)
   h.class = frame:CreateTexture(nil, "ARTWORK")
   h.class:SetSize(16, 16)
   h.class:SetPoint("TOPLEFT", 4, -4)
   local right = cd.BTN + cd.LAST + cd.AT
-  h.name = label(frame, "", "GameFontHighlight")
+  h.name = label(frame, "", "highlight")
   h.name:SetWordWrap(false)
   h.name:SetPoint("LEFT", 28, 0)
   h.name:SetPoint("RIGHT", frame, "RIGHT", -(right + cd.READY) - 2, 0)
-  h.ready = label(frame, "", "GameFontHighlight")
+  h.ready = label(frame, "", "highlight")
   h.ready:SetPoint("LEFT", frame, "RIGHT", -(right + cd.READY) + 8, 0)
-  h.at = label(frame, "", "GameFontHighlightSmall")
+  h.at = label(frame, "", "highlightSmall")
   h.at:SetPoint("LEFT", frame, "RIGHT", -right + 8, 0)
-  h.last = label(frame, "", "GameFontHighlightSmall")
+  h.last = label(frame, "", "highlightSmall")
   h.last:SetPoint("LEFT", frame, "RIGHT", -(cd.BTN + cd.LAST) + 8, 0)
-  h.whisper = panelButton(frame, "Whisper", 70)
+  h.whisper = CraftHost.Button(frame, "Whisper", 70)
   h.whisper:SetHeight(20) -- the mock's 20 in the 24 px row (f6605)
   h.whisper:SetPoint("LEFT", frame, "RIGHT", -cd.BTN + 2, 0)
   h.whisper:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.Whisper, self.name) end)
@@ -1599,25 +1322,24 @@ function cd.init(frame, e)
   if not CraftHost.ClassIcon(h.class, r.class) then h.class:Hide() end
   local cr, cg, cb = CraftCompat.ClassColor(r.class)
   h.name:SetText(CraftView.SafeText(r.name) .. (r.tag and (" |cff999999" .. r.tag .. "|r") or "")) -- d377
-  h.name:SetTextColor(cr or 1, cg or 1, cb or 1)
+  setColour(h.name, cr and { cr, cg, cb } or WHITE)
   h.ready:SetText(r.when)
   if r.state == "ready" then h.ready:SetTextColor(CraftHost.Green())
-  elseif r.state == "unknown" then h.ready:SetTextColor(GREY, GREY, GREY)
-  else h.ready:SetTextColor(1, 1, 1) end
+  elseif r.state == "unknown" then greyed(h.ready)
+  else setColour(h.ready, WHITE) end
   h.at:SetText(r.at)
-  if r.state == "wait" then h.at:SetTextColor(1, 1, 1) else h.at:SetTextColor(GREY, GREY, GREY) end
+  if r.state == "wait" then setColour(h.at, WHITE) else greyed(h.at) end
   h.last:SetText(r.heard)
   if r.online then h.last:SetTextColor(CraftHost.Green())
-  elseif r.heardGrey then h.last:SetTextColor(GREY, GREY, GREY)
-  else h.last:SetTextColor(1, 1, 1) end
+  elseif r.heardGrey then greyed(h.last)
+  else setColour(h.last, WHITE) end
   if r.online and not r.own then h.whisper.name = r.name end
 end
 
 function cd.panelBuild(p)
   cd.panel = p
-  cd.summary = label(p, "", "GameFontHighlightSmall")
+  cd.summary = greyed(label(p, "", "highlightSmall"))
   cd.summary:SetPoint("TOPLEFT", 6, -6)
-  cd.summary:SetTextColor(GREY, GREY, GREY)
   cd.check(p, -300, "readyOnly", "Ready now")
   cd.check(p, -160, "online", "Online now")
   -- Name, Ready, At, Last heard over the list's box (the holder less Kit.List's 16 px bar)
@@ -1630,29 +1352,32 @@ function cd.panelBuild(p)
     c:SetPoint("TOPLEFT", cd.columns[i], "TOPRIGHT")
     c:SetWidth(w)
   end
-  cd.empty = label(p, "", "GameFontHighlight")
+  cd.empty = label(p, "", "highlight")
   cd.empty:SetPoint("TOPLEFT", 6, -6)
-  cd.hint = label(p, CraftView.CD_EMPTY_HINT, "GameFontHighlightSmall")
+  cd.hint = greyed(label(p, CraftView.CD_EMPTY_HINT, "highlightSmall"))
   cd.hint:SetPoint("TOPLEFT", 6, -28)
   cd.hint:SetPoint("RIGHT", p, "RIGHT", -6, 0)
-  cd.hint:SetTextColor(GREY, GREY, GREY)
   cd.holder = CraftCompat.CreateFrame("Frame", nil, p)
   cd.holder:SetPoint("TOPLEFT", 0, -cd.LIST_Y)
   cd.holder:SetPoint("BOTTOMRIGHT", 0, 0)
-  cd.list = CraftHost.List(cd.holder, cd.ROW, cd.build, cd.init)
+  cd.list = need(CraftHost.List(cd.holder, cd.ROW, cd.build, cd.init))
+end
+
+-- CooldownRows' groups at now (none without the server time); also read by the crafter card (#230).
+function cd.groups(now)
+  if not now then return {} end
+  local v, demo = view(), CraftHost.DemoState() ~= nil
+  local fn = syncFn("Cooldowns")
+  -- in demo no own character: the made-up guild has none of this account's
+  return CraftView.CooldownRows({ mine = demo and {} or CraftHost.MyChars(), crafters = v.crafters,
+    roster = v.roster, cooldowns = fn and fn() or {}, me = (not demo) and myKey() or nil, names = names(), fmt = date,
+    own = (not demo) and CraftCompat.DB().cooldowns or nil }, now)
 end
 
 function cd.draw()
   if not cd.panel then return end
-  local now, groups = CraftCompat.Now(), {}
-  if now then
-    local v, demo = view(), CraftHost.DemoState() ~= nil
-    local fn = syncFn("Cooldowns")
-    -- in demo no own character: the made-up guild has none of this account's
-    groups = CraftView.CooldownRows({ mine = demo and {} or CraftHost.MyChars(), crafters = v.crafters,
-      roster = v.roster, cooldowns = fn and fn() or {}, me = (not demo) and myKey() or nil, names = names(), fmt = date,
-      own = (not demo) and CraftCompat.DB().cooldowns or nil }, now)
-  end
+  local now = CraftCompat.Now()
+  local groups = cd.groups(now)
   -- f6643: one pending redraw TICK s on keeps "in ..." and newly ready rows current; it dies while the tab is hidden
   if not cd.ticking then
     cd.ticking = true
@@ -1674,13 +1399,8 @@ function cd.draw()
   local counts = { readyOnly = "Ready now (" .. ready .. ")", online = "Online now (" .. online .. ")" }
   for _, b in ipairs(cd.boxes) do
     b:SetShown(not empty)
-    if rawget(b, "label") then -- f6607: a chip fallback has no label (the sim's __index answers every name)
-      b:SetChecked(cd.state[b.key])
-      b.label:SetText(counts[b.key])
-    else
-      markSelected(b, cd.state[b.key])
-      b:SetText(counts[b.key])
-    end
+    b:SetChecked(cd.state[b.key])
+    b.label:SetText(counts[b.key])
   end
   local els = {}
   for _, g in ipairs(groups) do
@@ -1693,13 +1413,198 @@ function cd.draw()
     end
   end
   cd.holder:SetShown(not empty)
-  if not cd.list then return end
   for _, h in ipairs(cd.handles) do h.row, h.whisper.name = nil, nil end -- data only: a frame not shown acts for no one
   cd.list:SetRows(els, true)
 end
 
+-- ---------- crafter card (#230) ----------
+-- A crafter row's click opens the crafter's card over the Crafters tab (the filters and the list hidden, their state
+-- kept): Back, class icon, name, last seen, Whisper (none on an own character); a search over the crafter's recipes
+-- with a count; then one kit list (rows 22): each profession with its rank, its recipes (item in quality colour, Ask for
+-- this), and the crafter's cooldowns as the Cooldowns tab words them (CraftView.CrafterCooldowns). Anchored to the
+-- panel's edges, so a resize moves nothing by hand.
+
+function cc.build(p)
+  local k = {}
+  u.crafters.card = k
+  k.panel = need(CraftHost.Card(p, 1, 1))
+  k.panel:SetPoint("TOPLEFT", 0, 0)
+  k.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+  k.back = CraftHost.Button(k.panel, "Back", 70)
+  k.back:SetPoint("TOPLEFT", 12, -10)
+  k.back:SetScript("OnClick", function() CraftHost.Safe(cc.close) end)
+  k.class = k.panel:CreateTexture(nil, "ARTWORK")
+  k.class:SetSize(16, 16)
+  k.class:SetPoint("TOPLEFT", 92, -13)
+  k.whisper = CraftHost.Button(k.panel, "Whisper", WHISPER_W)
+  k.whisper:SetPoint("TOPRIGHT", -12, -10)
+  k.whisper:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.Whisper, self.name) end)
+  k.name = label(k.panel, "", "large")
+  k.name:SetWordWrap(false)
+  k.name:SetPoint("TOPLEFT", 114, -12)
+  k.name:SetPoint("RIGHT", k.whisper, "LEFT", -8, 0)
+  k.seen = label(k.panel, "", "highlightSmall")
+  k.seen:SetPoint("TOPLEFT", 114, -32)
+  k.search = need(CraftHost.SearchBox(k.panel, SEARCH_W, "Recipe or item"))
+  k.search:SetAutoFocus(false)
+  k.search:SetMaxLetters(60)
+  k.search:SetPoint("TOPLEFT", 18, -52)
+  k.search:HookScript("OnTextChanged", function(self)
+    CraftHost.Safe(function()
+      local q = textOf(self)
+      if q == cstate.cardQuery then return end
+      cstate.cardQuery = q
+      cc.draw()
+    end)
+  end)
+  k.status = label(k.panel, "", "highlightSmall")
+  k.status:SetPoint("LEFT", k.search, "RIGHT", 12, 0)
+  k.holder = CraftCompat.CreateFrame("Frame", nil, k.panel)
+  k.holder:SetPoint("TOPLEFT", 8, -84)
+  k.holder:SetPoint("BOTTOMRIGHT", -8, 8)
+  k.list = need(CraftHost.List(k.holder, cc.ROW, cc.buildRow, cc.initRow))
+  k.panel:Hide()
+end
+
+-- A card row: icon 16, text, then on the right Ask for this (a recipe) or Ready and At (a cooldown).
+function cc.buildRow(frame)
+  local h = {}
+  h.icon = frame:CreateTexture(nil, "ARTWORK")
+  h.icon:SetSize(16, 16)
+  h.ask = CraftHost.Button(frame, "Ask for this", ASK_W)
+  h.ask:SetHeight(ASK_H)
+  h.ask:SetPoint("RIGHT", frame, "RIGHT", -4, 0)
+  h.ask:SetScript("OnClick", function(self) CraftHost.Safe(CraftUI.AskFor, self.what, self.name) end)
+  h.at = label(frame, "", "highlightSmall")
+  h.at:SetPoint("LEFT", frame, "RIGHT", -cd.AT - 4, 0)
+  h.ready = label(frame, "", "highlight")
+  h.ready:SetPoint("LEFT", frame, "RIGHT", -(cd.AT + cd.READY) - 4, 0)
+  h.text = label(frame, "", "highlight")
+  h.text:SetWordWrap(false)
+  frame.cc = h
+  cc.handles[#cc.handles + 1] = h
+end
+
+function cc.initRow(frame, r)
+  local h, ctx = frame.cc, cc.ctx
+  if not (h and ctx and type(r) == "table") then return end
+  h.ask.what, h.ask.name = nil, nil
+  h.ask:Hide()
+  h.ready:SetText("")
+  h.at:SetText("")
+  local x, text, right, icon = 4, "", h.ask, nil
+  if r.kind == "prof" then
+    icon = CraftHost.ProfessionIcon(r.prof)
+    text = CraftView.ProfessionName(r.prof) .. " " .. rankText(r.rank, r.max) .. (r.shared and "" or (DOT .. "recipes not shared"))
+  elseif r.kind == "recipe" then
+    x = 22
+    if r.item then
+      local name, quality, tex = CraftCompat.ItemInfo(r.item)
+      if not name and ctx.asked < ITEM_REQUESTS then
+        ctx.asked = ctx.asked + 1
+        CraftCompat.RequestItem(r.item)
+      end
+      local cell = CraftView.ItemCell(r.item, name, quality, tex)
+      -- uncached: the names table's item name, else the recipe's, before "item <id>"
+      local shown = name or ctx.names.items[r.item] or r.text or cell.text
+      icon, text = cell.icon, "|c" .. cell.color .. CraftView.SafeText(shown) .. "|r"
+      h.ask.what, h.ask.name = "i" .. r.item, name or ctx.names.items[r.item] or cell.text
+    else
+      icon, text = CraftHost.ProfessionIcon(r.prof), CraftView.SafeText(r.text)
+      h.ask.what, h.ask.name = "s" .. r.spell, r.text
+    end
+    h.ask:Show()
+  elseif r.kind == "cdhead" then
+    text = "Cooldowns"
+  elseif r.kind == "cd" then
+    local c = r.row
+    icon, text, right = r.icon, r.label, h.ready
+    h.ready:SetText(c.when)
+    if c.state == "ready" then h.ready:SetTextColor(CraftHost.Green())
+    elseif c.state == "unknown" then greyed(h.ready)
+    else setColour(h.ready, WHITE) end
+    h.at:SetText(c.at)
+    if c.state == "wait" then setColour(h.at, WHITE) else greyed(h.at) end
+  end
+  h.icon:ClearAllPoints()
+  h.icon:SetPoint("LEFT", frame, "LEFT", x, 0)
+  h.icon:SetTexture(icon)
+  h.icon:SetShown(icon ~= nil)
+  h.text:ClearAllPoints()
+  h.text:SetPoint("LEFT", frame, "LEFT", icon and (x + 22) or x, 0)
+  h.text:SetPoint("RIGHT", right, "LEFT", -8, 0)
+  h.text:SetText(text)
+end
+
+-- The filters and list, or the card.
+function cc.show(on)
+  local cu = u.crafters
+  if not (cu and cu.card) then return end
+  for _, f in ipairs({ cu.search, cu.profMenu, cu.online, cu.status, cu.holder }) do f:SetShown(not on) end
+  cu.card.panel:SetShown(on)
+end
+
+function cc.open(key)
+  if not key then return end
+  cstate.card, cstate.cardQuery = key, ""
+  local k = u.crafters and u.crafters.card
+  if k then k.search:SetText("") end
+  drawCrafters()
+end
+
+function cc.close()
+  cstate.card, cc.drawn = nil, nil
+  drawCrafters()
+end
+
+-- Draws the open card; false (and the card closed) when its crafter is gone from the index.
+function cc.draw()
+  local k = u.crafters and u.crafters.card
+  if not k then return false end
+  local nm = names()
+  local card = CraftView.CrafterCard(crafterIndex(), nm, cstate.card, cstate.cardQuery or "")
+  if not card then
+    cstate.card, cc.drawn = nil, nil
+    return false
+  end
+  cc.show(true)
+  local v, now = view(), CraftCompat.Now()
+  local token, cr, cg, cb = crafterClass(v.roster[card.key], v.crafters[card.key])
+  CraftHost.ClassIcon(k.class, token)
+  k.name:SetText(CraftView.SafeText(card.name)) -- names come from other players' messages (d377)
+  setColour(k.name, cr and { cr, cg, cb } or WHITE)
+  k.seen:SetText(CraftView.LastSeen(card.seen, now, card.online))
+  if card.online then k.seen:SetTextColor(CraftHost.Green()) else setColour(k.seen, WHITE) end
+  k.whisper.name = (not card.own) and card.name or nil
+  k.whisper:SetShown(not card.own)
+  if card.recipes == 0 then k.status:SetText("")
+  elseif card.shown == 0 then k.status:SetText("No recipe matches that.")
+  elseif card.shown == card.recipes then k.status:SetText(card.recipes == 1 and "1 recipe." or (card.recipes .. " recipes."))
+  else k.status:SetText(card.shown .. " of " .. card.recipes .. " recipes.") end
+  local rows = {}
+  for i, r in ipairs(card.rows) do rows[i] = r end
+  local cds = CraftView.CrafterCooldowns(cd.groups(now), card.key)
+  if #cds > 0 then rows[#rows + 1] = { kind = "cdhead" } end
+  for _, e in ipairs(cds) do rows[#rows + 1] = { kind = "cd", icon = e.icon, label = e.label, row = e.row } end
+  -- as the Cooldowns tab (f6643): one pending redraw cd.TICK s on keeps "in ..." current while this card is shown
+  if #cds > 0 and not cc.ticking then
+    cc.ticking = true
+    CraftHost.After(cd.TICK, function()
+      cc.ticking = false
+      if state.tab ~= "crafters" or not cstate.card then return end
+      if u.page and u.page:IsVisible() then drawCrafters() else state.dirty = true end
+    end)
+  end
+  cc.ctx = { asked = 0, names = nm } -- read by initRow, also when the box scrolls
+  for _, h in ipairs(cc.handles) do h.ask.what, h.ask.name = nil, nil end -- data only: a frame not shown acts for no one
+  k.list:SetRows(rows, cc.drawn == card.key)
+  cc.drawn = card.key
+  return true
+end
+
 local function draw()
   state.dirty = false
+  if u.missing then return end
   if state.tab == "board" then drawBoard()
   elseif state.tab == "crafters" then drawCrafters()
   elseif state.tab == "recipes" then drawRecipes()
@@ -1737,11 +1642,25 @@ local function keepAsk(req)
   return "Make " .. CraftView.SafeText(name) .. (q > 1 and (" x" .. q) or "") .. " yours, with its quantity, tip and note?"
 end
 
--- A row action: claim, drop, release, done, cancel or keep. Keep asks first through the confirm (d216); the
+-- #229 (o81): a card's Whisper. The requester whispers the one on it, the one on it the requester; the name is the
+-- roster's (never the wire text), so a leaver gets no tell. The item link waits in the box.
+local function whisperFor(req)
+  if type(req) ~= "table" then return end
+  local me, claim = myKey(), CraftBoard.Effective(req)
+  local key
+  if me == req.by and claim then key = claim.key
+  elseif claim and claim.key == me then key = req.by end
+  local row = key and view().roster[key]
+  if type(row) ~= "table" or type(row.name) ~= "string" then return end
+  CraftUI.Whisper(row.name, itemLink(tonumber(string.match(tostring(req.what or ""), "^i(%d+)$"))))
+end
+
+-- A row action: whisper, claim, drop, release, done, cancel or keep. Keep asks first through the confirm (d216); the
 -- answer keeps the request that was clicked (this call's id, never a row's), also after a redraw before the answer.
 function CraftUI.Act(id, action)
   if CraftHost.DemoInert() then return redraw() end
   if not id or not action then return end
+  if action == "whisper" then return whisperFor(view().board[id]) end
   if action == "keep" then
     local board = view().board
     local text = keepAsk(type(board) == "table" and board[id] or nil)
@@ -1763,12 +1682,11 @@ end
 
 local function showTab(key)
   state.tab = key
-  if not u.panels then return end -- before the page is built (ShowCraft opens it next; build shows state.tab)
+  if not u.panels or u.missing then return end -- before the page is built (ShowCraft opens it next; build shows state.tab)
   -- the top tab first, so a throw in the draw below still leaves the clicked tab chosen
-  if u.topTabs then u.topTabs:Select(key == "board" and state.list or key) end
+  u.topTabs:Select(key == "board" and state.list or key)
   for _, t in ipairs(TABS) do
     local on = t.key == key
-    if u.tabs then markSelected(u.tabs[t.key], on) end
     if on then u.panels[t.key]:Show() else u.panels[t.key]:Hide() end
   end
   if key == "board" then clearGlow() end
@@ -1779,11 +1697,6 @@ local function setList(key)
   state.list = key
   state.formOpen = false
   state.result = nil
-end
-
-local function showList(key)
-  setList(key)
-  draw()
 end
 
 -- A top tab: a board list (the board on that list) or Crafters / Recipes / Cooldowns.
@@ -1801,17 +1714,6 @@ end
 local function setLine(text) u.form.line:SetText(text or "") end
 
 local NO_MATCH = "No one in the guild has a recipe for that."
-
-local function hidePicks()
-  local shown = false
-  for _, b in ipairs(u.form.picks) do
-    if b:IsShown() then shown = true end
-    b.what = nil
-    b:SetText("")
-    b:Hide()
-  end
-  if shown then placeBoard() end -- the card shrinks back; the menu path leaves the scroll box alone
-end
 
 -- Closes the matches menu (CraftHost.MatchMenu), if one is open.
 local function closeMatches()
@@ -1852,40 +1754,20 @@ end
 local pick
 
 -- The matches for query: the game's menu under the item box (CraftHost.MatchMenu, up to PICK_MAX entries with their
--- item icons, or the one no-match line), rebuilt per keystroke; without the menu system today's flat pick buttons.
--- Under 2 letters: no matches at all.
+-- item icons, or the one no-match line), rebuilt per keystroke. Under 2 letters: no matches at all.
 local function drawPicks(query)
   closeMatches()
+  setLine("")
+  if string.len(query) < 2 then return end
   local results = pickResults(query)
-  if string.len(query) >= 2 then
-    local entries = {}
-    for i = 1, math.min(#results, PICK_MAX) do
-      local r = results[i]
-      local icon = CraftView.UNKNOWN_ICON
-      if r.item then icon = CraftView.ItemCell(r.item, CraftCompat.ItemInfo(r.item)).icon end
-      entries[i] = { text = r.text, icon = icon, value = r }
-    end
-    local menu = CraftHost.MatchMenu(u.form.item, entries, function(e) pick(e.value.what, e.value.name) end, NO_MATCH)
-    if menu then
-      u.form.menu = menu
-      hidePicks()
-      setLine("")
-      return
-    end
-  end
-  hidePicks()
+  local entries = {}
   for i = 1, math.min(#results, PICK_MAX) do
-    local b = u.form.picks[i]
-    b.what, b.name = results[i].what, results[i].name
-    b:SetText(results[i].text)
-    b:Show()
+    local r = results[i]
+    local icon = CraftView.UNKNOWN_ICON
+    if r.item then icon = CraftView.ItemCell(r.item, CraftCompat.ItemInfo(r.item)).icon end
+    entries[i] = { text = r.text, icon = icon, value = r }
   end
-  placeBoard() -- the card grows under the shown picks and the cards move down with it
-  if string.len(query) >= 2 and #results == 0 then
-    setLine(NO_MATCH)
-  else
-    setLine("")
-  end
+  u.form.menu = CraftHost.MatchMenu(u.form.item, entries, function(e) pick(e.value.what, e.value.name) end, NO_MATCH)
 end
 
 -- The item box's text changed: empty (typed away, the clear button, a reset) leaves no pick and no matches; typed
@@ -1896,10 +1778,7 @@ local function onItemText(self, userInput)
     form.what = nil
     closeMatches()
   end
-  if not userInput then
-    if text == "" then hidePicks() end
-    return
-  end
+  if not userInput then return end
   form.what = nil
   drawPicks(text)
 end
@@ -1908,14 +1787,12 @@ pick = function(what, name)
   form.what = what
   closeMatches()
   u.form.item:SetText(name or "")
-  hidePicks()
   setLine("")
 end
 
 local function resetForm()
   form.what = nil
   closeMatches()
-  hidePicks()
   u.form.item:SetText("")
   u.form.qty:SetText("1")
   u.form.tip:SetText("")
@@ -1965,6 +1842,17 @@ local function closeForm()
   draw()
 end
 
+-- #229 (o83): Ask for this (Recipes detail, Crafters row): the board's New request with what picked; the rest of the
+-- form as New request leaves it.
+function CraftUI.AskFor(what, name)
+  if CraftHost.DemoInert() then return end
+  if type(what) ~= "string" or not u.form then return end
+  state.formOpen = true -- as openForm, drawn once by showTab
+  setLine("")
+  showTab("board")
+  pick(what, name)
+end
+
 -- shift-click on an item while the form is shown puts it in the item field
 local function onLink(link)
   if not (u.form and state.formOpen and onScreen(u.form.item)) then return end
@@ -1973,26 +1861,22 @@ local function onLink(link)
   pick("i" .. id, string.match(link, "|h%[(.-)%]|h") or ("item " .. id))
 end
 
--- A form box through the kit (InputBoxInstructionsTemplate, else InputBoxTemplate), with today's caps and Escape /
--- Enter hooked (the template keeps its own scripts); today's editBox when the kit gives none.
+-- A form box through the kit (InputBoxInstructionsTemplate, else InputBoxTemplate), with its caps and Escape /
+-- Enter hooked (the template keeps its own scripts).
 local function formBox(parent, width, fallbackWidth, letters, numeric)
-  local e = CraftHost.InputBox(parent, width, fallbackWidth)
-  if e then
-    e:SetAutoFocus(false)
-    e:SetMaxLetters(letters)
-    e:SetText("")
-    e:HookScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    e:HookScript("OnEnterPressed", function(self) self:ClearFocus() end)
-  else
-    e = editBox(parent, fallbackWidth, letters)
-  end
+  local e = need(CraftHost.InputBox(parent, width, fallbackWidth))
+  e:SetAutoFocus(false)
+  e:SetMaxLetters(letters)
+  e:SetText("")
+  e:HookScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  e:HookScript("OnEnterPressed", function(self) self:ClearFocus() end)
   if numeric then e:SetNumeric(true) end
   return e
 end
 
 local function setHours(hours)
   form.hours = hours
-  if u.form.hoursDropdown then CraftHost.DropdownText(u.form.hours, hours .. " h") else u.form.hours:SetText(hours .. " h") end
+  CraftHost.DropdownText(u.form.hours, hours .. " h")
 end
 
 -- The form: a card areaW x 108 on top of the list (CraftView.BoardLayout's formW, formH), placed by placeBoard.
@@ -2000,45 +1884,32 @@ end
 -- row 2 (y 76): I bring the mats, Cancel (x 176), Note (x 280, areaW - 412 wide) and Post request (areaW - 120). The result
 -- line sits under the card.
 local function buildForm(p)
-  local f = CraftHost.Card(p, CARD_W * 2 + CARD_GAP, 108) or CraftCompat.CreateFrame("Frame", nil, p)
-  local h = { panel = f, picks = {} }
+  local f = need(CraftHost.Card(p, CARD_W * 2 + CARD_GAP, 108))
+  local h = { panel = f }
   u.form = h
 
-  local itemLabel = label(f, "Item", "GameFontNormalSmall")
+  local itemLabel = label(f, "Item", "small")
   itemLabel:SetPoint("TOPLEFT", FORM_COL.item, -10)
-  -- Item: the game's search box (its own scripts kept, so hooked), else today's box
-  h.item = CraftHost.SearchBox(f, 240, "")
-  if h.item then
-    h.item:SetAutoFocus(false)
-    h.item:SetMaxLetters(80)
-    h.item:HookScript("OnTextChanged", function(self, userInput) CraftHost.Safe(onItemText, self, userInput) end)
-    -- Escape and Enter close the matches; nothing on focus loss (form close, tab switch and demo close the menu by
-    -- hiding its owner)
-    h.item:HookScript("OnEscapePressed", function(self) CraftHost.Safe(closeMatches) self:ClearFocus() end)
-    h.item:HookScript("OnEnterPressed", function(self) CraftHost.Safe(closeMatches) self:ClearFocus() end)
-  else
-    h.item = editBox(f, 240, 80)
-    h.item:SetScript("OnTextChanged", function(self, userInput) CraftHost.Safe(onItemText, self, userInput) end)
-  end
+  -- Item: the game's search box (its own scripts kept, so hooked)
+  h.item = need(CraftHost.SearchBox(f, 240, ""))
+  h.item:SetAutoFocus(false)
+  h.item:SetMaxLetters(80)
+  h.item:HookScript("OnTextChanged", function(self, userInput) CraftHost.Safe(onItemText, self, userInput) end)
+  -- Escape and Enter close the matches; nothing on focus loss (form close, tab switch and demo close the menu by
+  -- hiding its owner)
+  h.item:HookScript("OnEscapePressed", function(self) CraftHost.Safe(closeMatches) self:ClearFocus() end)
+  h.item:HookScript("OnEnterPressed", function(self) CraftHost.Safe(closeMatches) self:ClearFocus() end)
   h.item:SetPoint("TOPLEFT", FORM_COL.item + 4, -FORM_ROW1)
-  local hint = label(f, hooked and "Type a recipe or item name, or shift-click an item."
-    or "Type the item name.", "GameFontDisableSmall")
+  local hint = greyed(label(f, hooked and "Type a recipe or item name, or shift-click an item."
+    or "Type the item name.", "highlightSmall"))
   hint:SetPoint("TOPLEFT", FORM_COL.item, -(FORM_ROW1 + 24))
-  for i = 1, PICK_MAX do
-    local b = flatButton(f, "", 240, PICK_H - 1)
-    b:SetPoint("TOPLEFT", FORM_COL.item, -PICKS_TOP - (i - 1) * PICK_H)
-    placeText(b, 4)
-    b:SetScript("OnClick", function(self) if self.what then CraftHost.Safe(pick, self.what, self.name) end end)
-    b:Hide()
-    h.picks[i] = b
-  end
 
-  local qtyLabel = label(f, "Quantity", "GameFontNormalSmall")
+  local qtyLabel = label(f, "Quantity", "small")
   qtyLabel:SetPoint("TOPLEFT", FORM_COL.qty, -10)
   h.qty = formBox(f, 50, 50, 3, true)
   h.qty:SetPoint("TOPLEFT", FORM_COL.qty + 4, -FORM_ROW1)
   h.qty:SetText("1")
-  local tipLabel = label(f, "Tip in gold", "GameFontNormalSmall")
+  local tipLabel = label(f, "Tip in gold", "small")
   tipLabel:SetPoint("TOPLEFT", FORM_COL.tip, -10)
   h.tip = formBox(f, 50, 60, 4, true)
   h.tip:SetPoint("TOPLEFT", FORM_COL.tip + 4, -FORM_ROW1)
@@ -2046,36 +1917,22 @@ local function buildForm(p)
   h.coin:SetSize(13, 13)
   h.coin:SetPoint("LEFT", h.tip, "RIGHT", 4, 0)
   CraftHost.Atlas(h.coin, "coin-gold", "Interface\\MoneyFrame\\UI-GoldIcon")
-  local hoursLabel = label(f, "Open for", "GameFontNormalSmall")
+  local hoursLabel = label(f, "Open for", "small")
   hoursLabel:SetPoint("TOPLEFT", FORM_COL.hours, -10)
-  -- Open for: the game's dropdown with a radio per HOURS entry, else today's button that cycles
+  -- Open for: the game's dropdown with a radio per HOURS entry
   h.hours = CraftHost.Dropdown(f, 90, function(_, root)
     for _, v in ipairs(HOURS) do
       root:CreateRadio(v .. " h", function(hours) return form.hours == hours end,
         function(hours) CraftHost.Safe(setHours, hours) end, v)
     end
   end)
-  if h.hours then
-    h.hoursDropdown = true
-    h.hours:SetPoint("TOPLEFT", FORM_COL.hours, -(FORM_ROW1 - 2))
-    CraftHost.DropdownText(h.hours, form.hours .. " h")
-  else
-    h.hours = panelButton(f, form.hours .. " h", 60)
-    h.hours:SetPoint("TOPLEFT", FORM_COL.hours, -(FORM_ROW1 - 1))
-    h.hours:SetScript("OnClick", function()
-      CraftHost.Safe(function()
-        local nextH = HOURS[1]
-        for i, v in ipairs(HOURS) do
-          if v == form.hours then nextH = HOURS[i % #HOURS + 1] end
-        end
-        setHours(nextH)
-      end)
-    end)
-  end
-  h.mats = CraftHost.Checkbox(f, "I bring the mats") or checkButton(f, "I bring the mats")
+  need(h.hours)
+  h.hours:SetPoint("TOPLEFT", FORM_COL.hours, -(FORM_ROW1 - 2))
+  CraftHost.DropdownText(h.hours, form.hours .. " h")
+  h.mats = need(CraftHost.Checkbox(f, "I bring the mats"))
   h.mats:SetChecked(false)
   h.mats:SetPoint("LEFT", f, "TOPLEFT", FORM_COL.item, -(FORM_ROW2 + 11))
-  h.cancel = panelButton(f, "Cancel", 96)
+  h.cancel = CraftHost.Button(f, "Cancel", 96)
   h.cancel:SetPoint("TOPLEFT", FORM_COL.cancel, -FORM_ROW2)
   h.cancel:SetScript("OnClick", function() CraftHost.Safe(closeForm) end)
   h.note = formBox(f, 296, 230, 80)
@@ -2083,14 +1940,14 @@ local function buildForm(p)
   local hintText = rawget(h.note, "Instructions")
   if type(hintText) == "table" and type(hintText.SetText) == "function" then
     hintText:SetText("Note (optional)")
-    h.noteGrows = true -- the template box follows the area's width; today's box keeps 230 at most
+    h.noteGrows = true -- the template box follows the area's width; the plain InputBoxTemplate keeps 230 at most
   else
-    local noteLabel = label(f, "Note", "GameFontNormalSmall")
+    local noteLabel = label(f, "Note", "small")
     noteLabel:SetPoint("BOTTOMLEFT", h.note, "TOPLEFT", -4, 2)
   end
-  h.post = panelButton(f, "Post request", 108)
+  h.post = CraftHost.Button(f, "Post request", 108)
   h.post:SetScript("OnClick", function() CraftHost.Safe(post) end)
-  h.line = label(f, "", "GameFontHighlightSmall")
+  h.line = label(f, "", "highlightSmall")
   h.line:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 4, -4)
   h.line:SetPoint("RIGHT", f, "RIGHT", -8, 0)
   h.line:SetWordWrap(false)
@@ -2099,36 +1956,19 @@ end
 
 -- ---------- the page ----------
 
--- flat: today's list buttons along the panel top (no top tabs); else the top tabs choose the list.
-local function buildBoard(p, flat)
-  if flat then
-    local lists = {}
-    u.lists = lists
-    for i, l in ipairs(LISTS) do
-      local b = flatButton(p, l.text, LIST_W, BUTTON_H)
-      b:SetPoint("TOPLEFT", (i - 1) * (LIST_W + 4), 0)
-      b:SetScript("OnClick", function() CraftHost.Safe(showList, l.key) end)
-      lists[l.key] = b
-    end
-  end
-  local new = panelButton(p, "New request", 120)
+-- The board panel: New request at the top right, the status line, the cards and the form. The top tabs choose the list.
+local function buildBoard(p)
+  local new = CraftHost.Button(p, "New request", 120)
   new:SetPoint("TOPRIGHT", 0, 0)
   new:SetScript("OnClick", function() CraftHost.Safe(openForm) end)
-  u.status = label(p, "", "GameFontHighlightSmall")
+  u.status = label(p, "", "highlightSmall")
   u.status:SetPoint("TOPLEFT", 4, -BUTTON_H - 6)
   u.status:SetPoint("RIGHT", p, "RIGHT", -4, 0)
   u.status:SetWordWrap(false)
 
-  -- the cards: Kit.List rows of two in a holder (u.scroll), else today's scroll frame with a card pool in its child
-  local holder = CraftCompat.CreateFrame("Frame", nil, p)
-  u.list = CraftHost.List(holder, CARD_H + CARD_GAP, buildCardRow, initCardRow)
-  if u.list then
-    u.scroll = holder
-  else
-    holder:Hide()
-    u.scroll, u.content = scrollList(p)
-    u.cards = {}
-  end
+  -- the cards: Kit.List rows of two in a holder (u.scroll)
+  u.scroll = CraftCompat.CreateFrame("Frame", nil, p)
+  u.list = need(CraftHost.List(u.scroll, CARD_H + CARD_GAP, buildCardRow, initCardRow))
   u.scroll:SetPoint("TOPLEFT", 0, -BUTTON_H - 26)
   u.scroll:SetPoint("BOTTOMRIGHT", -24, 0)
 
@@ -2136,37 +1976,39 @@ local function buildBoard(p, flat)
   u.form.open = new
 end
 
--- The page: the game's top tabs (For you, All open, Mine, Crafters, Recipes, Cooldowns) when CraftHost gives them, else
--- today's flat tabs (Work board, Crafters, Recipes, Cooldowns) with the list buttons on the board. The panels sit under
--- the tab row.
-local function build(page)
+-- The page: the game's top tabs (For you, All open, Mine, Crafters, Recipes, Cooldowns); the panels sit under the tab
+-- row.
+local function buildAll(page)
   u.page = page
   u.panels = {}
-  u.topTabs = CraftHost.Tabs(page, TOP_TABS, onTop)
-  local flat = u.topTabs == nil
-  if flat then u.tabs = {} end
-  for i, t in ipairs(TABS) do
-    if flat then
-      local b = flatButton(page, t.text, TAB_W, TAB_H)
-      b:SetNormalFontObject("GameFontNormal")
-      b:SetText(t.text)
-      b:SetPoint("TOPLEFT", (i - 1) * (TAB_W + 4), 0)
-      b:SetScript("OnClick", function() CraftHost.Safe(showTab, t.key) end)
-      u.tabs[t.key] = b
-    end
+  u.topTabs = need(CraftHost.Tabs(page, TOP_TABS, onTop))
+  for _, t in ipairs(TABS) do
     local p = CraftCompat.CreateFrame("Frame", nil, page)
     p:SetPoint("TOPLEFT", 0, -TAB_H - 8)
     p:SetPoint("BOTTOMRIGHT", 0, 0)
     u.panels[t.key] = p
   end
   u.board = u.panels.board
-  buildBoard(u.board, flat)
+  buildBoard(u.board)
   buildCrafters(u.panels.crafters)
   buildRecipes(u.panels.recipes)
   cd.panelBuild(u.panels.cooldowns)
   for _, t in ipairs(TABS) do
     if t.key == state.tab then u.panels[t.key]:Show() else u.panels[t.key]:Hide() end
   end
+end
+
+-- The page, or on a client without one of the kit's templates (a kit piece answers nil) one line in its place and
+-- nothing else: the module asks for API 12 and keeps no widget of its own.
+local function build(page)
+  local done, err = pcall(buildAll, page)
+  if done then return end
+  if err ~= MISSING then error(err, 0) end
+  u.missing = true
+  for _, p in pairs(u.panels or {}) do p:Hide() end
+  if u.topTabs then u.topTabs.holder:Hide() end
+  label(page, "Crafting needs the game's current interface: a piece of the GuildSync kit is missing on this client.",
+    "disable"):SetPoint("TOPLEFT", 8, -8)
 end
 
 -- tab: "board" | "crafters" | "recipes" | "cooldowns", a board list "forYou" | "all" | "mine", or nil for the tab
@@ -2182,7 +2024,8 @@ local function onShow(tab, focus)
       cstate.prof, cstate.online = nil, false -- no filter hides the crafter asked for (f6641)
       chipsChanged()
       cstate.query = focus.query
-      if u.crafters then u.crafters.search:SetText(focus.query) end
+      cstate.card = nil -- the list, not a card (#230)
+      if u.crafters and not u.missing then u.crafters.search:SetText(focus.query) end
     elseif tab == "recipes" and focus.prof ~= nil and focus.spell ~= nil then
       rstate.prof, rstate.spell = focus.prof, focus.spell
       rstate.open[focus.prof] = true
@@ -2193,9 +2036,8 @@ end
 
 -- A resize (and the first layout): the board area from CraftView.BoardLayout for the page box. Moves frames only.
 local function relayout(L)
-  if not (u.board and type(L) == "table") then return end
-  local flat = u.topTabs == nil
-  local B = CraftView.BoardLayout(L.contentW, L.contentH, flat)
+  if u.missing or not (u.board and type(L) == "table") then return end
+  local B = CraftView.BoardLayout(L.contentW, L.contentH)
   local regroup = u.layout ~= nil and u.layout.cols ~= B.cols
   u.layout = B
   u.board:ClearAllPoints()
@@ -2216,16 +2058,16 @@ local function relayout(L)
   placeDetail()
   -- the detail's lines follow the card's new size (DetailFit); nothing is created; same size, no redraw
   local ru, RL = u.recipes, u.rlayout
-  if ru and ru.detailCard and rstate.book and (ru.drawnW ~= RL.detailW or ru.drawnH ~= RL.detailH) then
+  if ru and rstate.book and (ru.drawnW ~= RL.detailW or ru.drawnH ~= RL.detailH) then
     drawDetail(rstate.book, names())
   end
   u.status:ClearAllPoints()
-  u.status:SetPoint("TOPLEFT", u.board, "TOPLEFT", 4, flat and -(BUTTON_H + 6) or -6)
-  u.status:SetPoint("RIGHT", u.board, "RIGHT", flat and -4 or -(u.form.open:GetWidth() + 8), 0)
+  u.status:SetPoint("TOPLEFT", u.board, "TOPLEFT", 4, -6)
+  u.status:SetPoint("RIGHT", u.board, "RIGHT", -(u.form.open:GetWidth() + 8), 0)
   placeBoard()
   -- one column <-> two: the drawn cards regrouped, no card frame built again
   if regroup and u.cardList then
-    if u.list then u.list:SetRows(cardRows(u.cardList, B.cols), true) else placePool(#u.cardList) end
+    u.list:SetRows(cardRows(u.cardList, B.cols), true)
   end
 end
 
@@ -2349,49 +2191,20 @@ CraftHost.AddSettings({ switches = SWITCHES, retention = RETENTION, clears = OPT
 
 -- ---------- alert popup ----------
 
-local function buildPopup()
-  local f = CraftCompat.CreateFrame("Frame", "GuildSyncCraftAlert")
-  f:SetSize(360, 96)
-  f:SetPoint("TOP", 0, -140)
-  f:SetFrameStrata("DIALOG")
-  f.bg = f:CreateTexture(nil, "BACKGROUND")
-  f.bg:SetAllPoints(f)
-  f.bg:SetColorTexture(0, 0, 0, 0.85)
-  f.text = label(f, "", "GameFontHighlight")
-  f.text:SetPoint("TOPLEFT", 12, -12)
-  f.text:SetPoint("RIGHT", f, "RIGHT", -12, 0)
-  f.open = panelButton(f, "Open", 100)
-  f.open:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -4, 12)
-  f.open:SetScript("OnClick", function()
-    f:Hide()
-    CraftHost.Safe(CraftHost.ShowCraft, "forYou")
-  end)
-  f.dismiss = panelButton(f, "Dismiss", 100)
-  f.dismiss:SetPoint("BOTTOMLEFT", f, "BOTTOM", 4, 12)
-  f.dismiss:SetScript("OnClick", function() f:Hide() end)
-  f:Hide()
-  u.popup = f
-  return f
-end
-
--- The popup for a request this character can make: the game's StaticPopup through CraftHost.Ask, else today's
--- box. Open shows the Work board on For you; Dismiss only closes the popup. The item and recipe names are made safe
--- here (the requester's already is, CraftView's personName); Kit.Ask doubles every %. A second alert replaces the first: the
--- StaticPopup reuses the shown dialog of the same which, the box takes the new line.
+-- The popup for a request this character can make: the game's StaticPopup through CraftHost.Ask, else the kit's
+-- confirm window (CraftHost.Confirm, Open only). Open shows the Work board on For you; Dismiss only closes the popup.
+-- The item and recipe names are made safe here (the requester's already is, CraftView's personName); Kit.Ask doubles
+-- every %. A second alert replaces the first: the StaticPopup reuses the shown dialog of the same which.
 function CraftUI.ShowAlert(req)
   if type(req) ~= "table" then return end
   local nm = rowNames({ req })
   for id, name in pairs(nm.items) do nm.items[id] = CraftView.SafeText(name) end
   for id, name in pairs(nm.spells) do nm.spells[id] = CraftView.SafeText(name) end
   local line = CraftView.AlertLine(req, nm, (CraftHost.Roster()))
-  if CraftHost.Ask("GUILDSYNC_CRAFT_ALERT", line, "Open", "Dismiss", function() CraftHost.ShowCraft("forYou") end) then
-    if u.popup then u.popup:Hide() end
-    return
+  local function open() CraftHost.ShowCraft("forYou") end
+  if not CraftHost.Ask("GUILDSYNC_CRAFT_ALERT", line, "Open", "Dismiss", open) then
+    CraftHost.Confirm("GUILDSYNC_CRAFT_ALERT", line, "Open", open)
   end
-  local f = u.popup or buildPopup()
-  if not f then return end
-  f.text:SetText(line)
-  f:Show()
 end
 
 -- after Register: the hook goes through M (f4516)

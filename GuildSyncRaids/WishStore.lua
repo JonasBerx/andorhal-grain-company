@@ -474,22 +474,22 @@ local function heldList(key, r, t)
   return list
 end
 
--- "1 wish list, sending" or "<n> wish lists, sending" (n held lists that read with at least one item, the own one
--- not counted); in demo "wish lists not sent in demo" (the hub sends nothing); not attached
--- "wish lists not shared (<why>)".
+-- "1 BiS list, sending" or "<n> BiS lists, sending" (n held lists that read with at least one item, the own one
+-- not counted); in demo "BiS lists not sent in demo" (the hub sends nothing); not attached
+-- "BiS lists not shared (<why>)".
 function ns.WishStatus()
   if okAttach ~= true then
-    return "wish lists not shared (" .. tostring(whyAttach or whyDomain or "not attached") .. ")"
+    return "BiS lists not shared (" .. tostring(whyAttach or whyDomain or "not attached") .. ")"
   end
-  if demoState() then return "wish lists not sent in demo" end
+  if demoState() then return "BiS lists not sent in demo" end
   local me, n, t = ns.MyKey(), 0, now()
   local _, records = saved()
   for _, k in ipairs(keys()) do
     local list = k ~= me and heldList(k, records[k], t) or nil
     if list and #list.items > 0 then n = n + 1 end
   end
-  if n == 1 then return "1 wish list, sending" end
-  return n .. " wish lists, sending"
+  if n == 1 then return "1 BiS list, sending" end
+  return n .. " BiS lists, sending"
 end
 
 -- Whether the own list was handed to the hub to send (the addon cannot know a guildmate got it), for the card's

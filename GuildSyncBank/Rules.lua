@@ -4,8 +4,8 @@
 --   view = ns.Derive.State(...); who = { key, bank, powers, officer }; own = { [ownKey] = body } (the actor's records
 --   only). The Banker tools take banker powers (d176), fulfil included (d181: the guild bank is the only stock, d177).
 -- Permission first, then every check, then the edit: a refusal leaves own as it was. Writes land only in own keys:
--- the member's record, the q slots, l1 ledger, t1 totals and a1 answers of a character with powers, and an officer's
--- x~ list.
+-- the member's record, the q slots, l1 ledger, t1 totals, a1 answers and w1 watch list of a character with powers,
+-- and an officer's x~ list.
 -- Refusal messages never say "bounty" (the codes keep the bot's names).
 
 local _, ns = ...
@@ -383,6 +383,54 @@ function Rules.compact(view, who, args, now, own)
   return { dropped = dropped }
 end
 
+-- A per-item list's own record (n1 minimums, w1 watch list) with item's new entry, or nil when it does not fit cap.
+-- map[id].n counts the authors holding an entry for id (view.mins, view.watch). An own tombstone (isTomb) older than
+-- days that no other author holds leaves (d1078 GC b); past cap own tombstones no other author holds leave, then the
+-- ids extra(id, counted) names, oldest t first in each group (d1088); a tombstone over another's entry stays.
+local function ownList(map, own, key, view, item, entry, now, days, cap, isTomb, extra)
+  local old = type(own[key]) == "table" and own[key] or {}
+  local counted = not view.ignored[key]
+  local function others(id)
+    local m = map[id]
+    return (m and m.n or 0) - ((counted and old[id] ~= nil) and 1 or 0) > 0
+  end
+  local function tomb(e) return type(e) == "table" and isTomb(e) end
+  local body, count = {}, 0
+  for id, e in pairs(old) do
+    if id ~= item and not (tomb(e) and type(e.t) == "number" and e.t < now - days * DAY and not others(id)) then
+      body[id] = e
+      count = count + 1
+    end
+  end
+  body[item] = entry
+  count = count + 1
+  if count <= cap then return body end
+  local tombs, extras = {}, {}
+  for id, e in pairs(body) do
+    if id ~= item then
+      if tomb(e) and not others(id) then tombs[#tombs + 1] = id
+      elseif extra and extra(id, counted) then extras[#extras + 1] = id end
+    end
+  end
+  local function at(id) return type(body[id]) == "table" and tonumber(body[id].t) or 0 end
+  local function older(a, b)
+    local ta, tb = at(a), at(b)
+    if ta ~= tb then return ta < tb end
+    return a < b
+  end
+  table.sort(tombs, older)
+  table.sort(extras, older)
+  for _, group in ipairs({ tombs, extras }) do
+    for _, id in ipairs(group) do
+      if count <= cap then break end
+      body[id] = nil
+      count = count - 1
+    end
+  end
+  if count > cap then return nil end
+  return body
+end
+
 -- A bank character's minimum for an item (AC9): own n1[item] = { m, r = 1 | nil, t = now }; min 0 clears it as a
 -- tombstone. At each write an own tombstone older than minClearDays leaves when no other bank character holds an
 -- entry for the item (d1078 GC b). Past minItems entries it evicts (d1088): own tombstones no other author holds,
@@ -398,55 +446,46 @@ function Rules.minimum(view, who, args, now, own)
   local cur = view.mins and view.mins[item]
   if min == 0 and not (cur and cur.min > 0) then return refuse("no-minimum", "There is no minimum for that item.") end
   local key = ns.Key("n", 1, who.key)
-  local old = type(own[key]) == "table" and own[key] or {}
-  local counted = not view.ignored[key]
-  -- what the view says about an own entry: another author holds one too; another author's entry wins
-  local function others(id)
-    local m = view.mins and view.mins[id]
-    return (m and m.n or 0) - ((counted and old[id] ~= nil) and 1 or 0) > 0
-  end
-  local function beaten(id)
+  local function beaten(id, counted)
     local m = view.mins and view.mins[id]
     return counted and m ~= nil and m.by ~= who.key
   end
-  local body, count = {}, 0
-  for id, e in pairs(old) do
-    local tomb = type(e) == "table" and e.m == 0
-    if id ~= item and not (tomb and type(e.t) == "number" and e.t < now - L.minClearDays * DAY and not others(id)) then
-      body[id] = e
-      count = count + 1
-    end
-  end
-  body[item] = { m = min, r = (min > 0 and args.raid) and 1 or nil, t = now }
-  count = count + 1
-  if count > L.minItems then
-    local tombs, beats = {}, {}
-    for id, e in pairs(body) do
-      if id ~= item then
-        if type(e) == "table" and e.m == 0 and not others(id) then tombs[#tombs + 1] = id
-        elseif beaten(id) then beats[#beats + 1] = id end
-      end
-    end
-    local function at(id) return type(body[id]) == "table" and tonumber(body[id].t) or 0 end
-    local function older(a, b)
-      local ta, tb = at(a), at(b)
-      if ta ~= tb then return ta < tb end
-      return a < b
-    end
-    table.sort(tombs, older)
-    table.sort(beats, older)
-    for _, group in ipairs({ tombs, beats }) do
-      for _, id in ipairs(group) do
-        if count <= L.minItems then break end
-        body[id] = nil
-        count = count - 1
-      end
-    end
-    if count > L.minItems then
-      return refuse("full", "The minimums list is full (" .. L.minItems .. " items). A cleared item keeps its place "
-        .. "until the other bank characters' settings for it are gone.")
-    end
+  local entry = { m = min, r = (min > 0 and args.raid) and 1 or nil, t = now }
+  local body = ownList(view.mins or {}, own, key, view, item, entry, now, L.minClearDays, L.minItems,
+    function(e) return e.m == 0 end, beaten)
+  if not body then
+    return refuse("full", "The minimums list is full (" .. L.minItems .. " items). A cleared item keeps its place "
+      .. "until the other bank characters' settings for it are gone.")
   end
   own[key] = body
   return { item = item }
+end
+
+-- The watch list (#211): banker powers add (on) or remove an item into own w1[item] = { w = 1 | 0, t = now }; w = 0 is
+-- a tombstone. At most watchItems watched over every banker. At each write an own tombstone older than minClearDays
+-- that no other banker holds an entry for leaves; past watchEntries own tombstones no other banker holds leave,
+-- oldest first.
+function Rules.watch(view, who, args, now, own)
+  local L = view.ctx.limits or ns.LIMITS
+  if not who.powers then return refuse("not-allowed", NOT_POWERS) end
+  local item, on = args.item, args.on == true
+  if not int(item, 1, 2147483647) then return refuse("item", "Pick the item from the list or shift-click it.") end
+  local watch = view.watch or {}
+  local cur = watch[item]
+  if on and cur and cur.on then return refuse("already", "That item is already on the watch list.") end
+  if not on and not (cur and cur.on) then return refuse("not-watched", "That item is not on the watch list.") end
+  if on then
+    local n = 0
+    for _, w in pairs(watch) do if w.on then n = n + 1 end end
+    if n >= L.watchItems then return refuse("full", "The watch list is full (" .. L.watchItems .. " items).") end
+  end
+  local key = ns.Key("w", 1, who.key)
+  local body = ownList(view.watch or {}, own, key, view, item, { w = on and 1 or 0, t = now }, now, L.minClearDays,
+    L.watchEntries, function(e) return e.w == 0 end)
+  if not body then
+    return refuse("full", "The watch list has no room: a removed item keeps its place until the other bankers' "
+      .. "entries for it are gone.")
+  end
+  own[key] = body
+  return { item = item, on = on }
 end

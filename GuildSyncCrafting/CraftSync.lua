@@ -1123,6 +1123,11 @@ end
 
 -- Sound, glow and popup for one alert (or one batched line). Each switch is read now. The glow is set on every
 -- alert, also when the saved flag is on already (the texture may be gone after a reload, f1017).
+local function glow()
+  db().glow = true
+  CraftHost.SetGlow(true)
+end
+
 local function ring(req, t)
   local d = db()
   local s = d.settings
@@ -1130,10 +1135,7 @@ local function ring(req, t)
     A.lastSound = t
     CraftCompat.PlaySound()
   end
-  if s.alertGlow then
-    d.glow = true
-    CraftHost.SetGlow(true)
-  end
+  if s.alertGlow then glow() end
   local ui = ns.CraftUI
   if s.alertPopup and type(ui) == "table" and type(ui.ShowAlert) == "function"
      and (not A.lastPopup or t - A.lastPopup >= ALERT_GAP) then
@@ -1183,10 +1185,27 @@ end
 
 -- ---------- receive ----------
 
+-- #229 (o82): one chat line when a heard message moved a request I posted or am on (CraftBoard.Move); a claim also
+-- sets the glow. Under the alertChat and alertGlow switches; never the sound or the popup (new requests only). An F
+-- inside the login catch-up window says nothing: old news.
+local function tellMove(before, msg, t)
+  if msg.t == "F" and A.catchUntil and t <= A.catchUntil then return end
+  local req = board()[msg.id]
+  local move = CraftBoard.Move(before, req, CraftHost.MyKeys())
+  if not move then return end
+  local s = db().settings
+  if s.alertChat then CraftHost.Say(CraftView.MoveLine(move, req, names, (CraftHost.Roster()))) end
+  if move.kind == "claim" and s.alertGlow then glow() end
+end
+
 local function apply(msg, from, t)
   local existed = board()[msg.id] ~= nil
+  local before = CraftBoard.Snapshot(board()[msg.id])
   local didChange, why = CraftBoard.Apply(board(), msg, from, (CraftHost.Roster()), t, db().alerted, CraftHost.MyKeys())
-  if didChange then changed() end
+  if didChange then
+    changed()
+    tellMove(before, msg, t)
+  end
   return didChange, why, existed
 end
 

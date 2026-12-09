@@ -1,4 +1,4 @@
--- GuildSyncCrafting, CraftHost: the one adapter between the crafting files and GuildSync's public API (API 8,
+-- GuildSyncCrafting, CraftHost: the one adapter between the crafting files and GuildSync's public API (API 12,
 -- addon/API.md). It reads no GuildSync ns field: everything goes through the global GuildSync and the handle M that
 -- GuildSync.RegisterModule returns (CraftHost.M, set by Register at the end of CraftUI.lua).
 --
@@ -38,7 +38,8 @@ end
 function CraftHost.Say(text) if GuildSync then GuildSync.Say(text) end end
 
 -- ---------- kit bridges (the only way the Craft files reach M.Kit) ----------
--- Every kit callback runs under the module's title (API.md, M.Kit). Nil or false = the caller keeps its own widget.
+-- Every kit callback runs under the module's title (API.md, M.Kit). The module asks for API 12, so M.Kit and every
+-- piece below are always there; an atlas piece still answers nil or false when the client lacks the art.
 
 local function kit() return CraftHost.M and CraftHost.M.Kit end
 
@@ -47,6 +48,11 @@ function CraftHost.Confirm(which, text, okText, onOk)
   local K = kit()
   return K and K.Confirm(which, text, okText, onOk)
 end
+-- The kit's tokens (API 10): colour, space and text roles; a text role makes its font object on first read.
+function CraftHost.Tokens() return kit().Tokens end
+-- The kit's button (API 10): SharedButtonTemplate, else the panel button, space.buttonH tall. onClick runs under the
+-- module's title.
+function CraftHost.Button(parent, text, width, onClick) return kit().Button(parent, text, width, onClick) end
 function CraftHost.Tabs(parent, entries, onSelect) local K = kit() return K and K.Tabs(parent, entries, onSelect) end
 function CraftHost.Card(parent, w, h) local K = kit() return K and K.Card(parent, w, h) end
 function CraftHost.Checkbox(parent, text) local K = kit() return K and K.Checkbox(parent, text) end
@@ -105,9 +111,11 @@ function CraftHost.ProfessionIcon(id, name)
   if not file and type(name) == "string" then file = PROF_ICONS[PROF_IDS[string.lower(name)] or 0] end
   return file and (ICONS .. file) or UNKNOWN_ICON
 end
--- The "online" green (a copy of GuildSync's View.ONLINE_GREEN).
-local ONLINE_GREEN = { 0.1, 1.0, 0.1 }
-function CraftHost.Green() return ONLINE_GREEN[1], ONLINE_GREEN[2], ONLINE_GREEN[3] end
+-- The "online" green: the kit's colour token online (API 10).
+function CraftHost.Green()
+  local c = kit().Tokens.colour.online
+  return c[1], c[2], c[3]
+end
 -- The game's GameTooltip, or nil (M.Compat.Tooltip). The caller runs its OnEnter/OnLeave under CraftHost.Safe.
 function CraftHost.Tooltip()
   local M = CraftHost.M
@@ -472,7 +480,7 @@ function CraftHost.Register()
   if not (GuildSync and GuildSync.RegisterModule) then return nil end
   local stored = fields
   local M = GuildSync.RegisterModule({
-    id = ID, title = MODULE, version = VERSION, needs = 8, apis = CraftCompat.APIS,
+    id = ID, title = MODULE, version = VERSION, needs = 12, apis = CraftCompat.APIS,
     demo = stored.demo, status = stored.status, slash = slash,
     -- the hub's search box (API 8): CraftHost.SearchFind is set later, in CraftUI.lua (the S6 thin wrapper)
     search = { find = function(text) return CraftHost.SearchFind and CraftHost.SearchFind(text) end },

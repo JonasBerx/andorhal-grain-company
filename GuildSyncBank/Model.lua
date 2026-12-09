@@ -8,6 +8,7 @@
 -- valid on no domain, so a record of them from an older client is refused.
 --   ns.ValidKey(domain, key) -> bool      a canonical key of a family that syncs on that domain (plan section 2)
 --   ns.Month(t) -> "YYYY-MM"              in UTC, whatever the client's time zone
+--   ns.WEEK ; ns.Week(t) -> time          the Monday 00:00 UTC at or before t (#211: the Investments weeks)
 --   ns.Money(copper) -> text              "-1g 23s 45c", "5s 20c", "0c"; "?" for what is not a whole number (d1095)
 
 local _, ns = ...
@@ -25,9 +26,10 @@ ns.LIMITS = {
   minimum = 10000, minItems = 40, minClearDays = 14, -- n: the largest minimum, items per bank character, tombstone days
   maxBankChars = 6,                              -- smallest floor(200 / keys per bank character) over the domains (d1091)
   oldTabDays = 2,                                -- a guild bank tab scanned longer ago is marked "(old)" (#195 part 2)
+  watchItems = 20, watchEntries = 40,            -- #211: watched materials (view and h per week), w1 entries per author
 }
 
-ns.DOMAIN = { g = "bank", t = "bank", j = "bank", n = "bank", q = "bank_q", l = "bank_a",
+ns.DOMAIN = { g = "bank", t = "bank", j = "bank", n = "bank", w = "bank", h = "bank", q = "bank_q", l = "bank_a",
   a = "bank_a", x = "bank_a", m = "bank_m" }
 
 local SEP = "~"
@@ -47,7 +49,7 @@ function ns.ParseKey(key)
 end
 
 -- Records per author per family (plan d772): the n range of each key family. x is one record with no n.
-ns.CAPS = { g = 8, t = 8, j = 1, n = 1, q = 30, l = 6, a = 6, x = 1 }
+ns.CAPS = { g = 8, t = 8, j = 1, n = 1, w = 1, h = 1, q = 30, l = 6, a = 6, x = 1 }
 
 -- ValidKey(domain, key) -> true | false   (plan section 2) the key is canonical (Key(ParseKey(key)) == key), at most
 -- 64 bytes, its family belongs to the domain with n in range (x and m carry no n), and its author is 1-48 bytes with
@@ -66,6 +68,10 @@ function ns.ValidKey(domain, key)
 end
 
 function ns.Month(t) return date("!%Y-%m", t) end
+
+-- Week(t): epoch day 0 is a Thursday, so the first Monday 00:00 UTC is 345600
+ns.WEEK = 604800
+function ns.Week(t) return t - (t - 345600) % ns.WEEK end
 
 -- Money(copper) -> text   the size with its sign, zero parts left out (d1095): -12345 -> "-1g 23s 45c", 0 -> "0c"
 function ns.Money(c)

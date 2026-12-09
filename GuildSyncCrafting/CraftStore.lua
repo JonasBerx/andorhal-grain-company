@@ -191,12 +191,6 @@ end
 
 -- Answer guard (pull model) ----------------------------------------------------------------------------------------
 
-function CraftStore.AnswerDelay(r, peers, isOwner)
-  if isOwner then return 0.5 end
-  peers = math.min(tonumber(peers) or 0, 60)
-  return 2 + r * math.max(4, 2 * peers)
-end
-
 -- A want is still worth sending: P (or crafting_c's K) = I hold the subject at the wanted stamp; R = my stamp (0 if
 -- none) is still the one I asked with; D = always.
 function CraftStore.StillWanted(crafters, want, now)

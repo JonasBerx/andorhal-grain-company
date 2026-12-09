@@ -15,7 +15,7 @@ local M = ns.M
 local Health = {}
 ns.Health = Health
 
-local OWN_FAMILIES = { "l", "t", "a", "q", "n" } -- the officer families a stash can hold (d784, d1077)
+local OWN_FAMILIES = { "l", "t", "a", "q", "n", "w" } -- the officer families a stash can hold (d784, d1077)
 
 local function plain(v) return GuildSync.Compat.Plain(v) end
 

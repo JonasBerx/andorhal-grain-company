@@ -38,8 +38,10 @@ if not ns.M then return end
 --
 -- The popup (300 x 146) names the item in its quality colour (C_Item.GetItemQualityColor, else LootView's map, else
 -- ns.WHITE), the time left "m:ss" at the top right (a 1 s tick while shown; in a fight it holds a redraw instead) and
--- "Run by <by>" (names: the raid roster's display name for a key, else the key, escaped), with " · on your wish list
+-- "Run by <by>" (names: the raid roster's display name for a key, else the key, escaped), with " · on your BiS list
 -- (main spec)" / " (off spec)" when ns.WishMine() (pcall; a throw counts as none) holds the item at spec m / o.
+-- A gold "BIS" sits just above the "100 Main spec" button while that button shows and ns.WishMine() holds the item at
+-- spec m and not has (219-1, d190).
 -- Per kind: R the roll buttons for the O's ranges ("100 Main spec", "99 Off spec", "98 Disenchant"), the line "Your
 -- roll goes in chat as a normal /roll." until a click, and Pass; S the same when my key is among the reservers, else
 -- "Reserved: <names>" and Close; C and N one line and Close. A kind C whose
@@ -150,10 +152,11 @@ local function offers(ranges, hi)
   return false
 end
 
--- key -> the raid roster's display name, read once per draw; empty when the roster is unknown or throws.
+-- key -> the raid roster's display name, read once per draw; empty when the roster is unknown or throws. In demo
+-- the made-up raid's (DemoRaid.Roster).
 local function rosterNames()
   local names = {}
-  local good, roster = pcall(ns.RaidRoster)
+  local good, roster = pcall(M.Demo() and type(ns.DemoRaid) == "table" and ns.DemoRaid.Roster or ns.RaidRoster)
   if not good or type(roster) ~= "table" then return names end
   for _, r in ipairs(roster) do
     if type(r) == "table" and type(r.key) == "string" and type(r.name) == "string" then names[r.key] = r.name end
@@ -175,7 +178,7 @@ local function itemColour(fs, q)
   fs:SetTextColor(col[1], col[2], col[3])
 end
 
--- " · on your wish list (main spec)" / " (off spec)" when ns.WishMine() holds this item at spec m / o, else "" (a
+-- " · on your BiS list (main spec)" / " (off spec)" when ns.WishMine() holds this item at spec m / o, else "" (a
 -- missing WishMine, a throw or another shape counts as none).
 local function wishSuffix(item)
   if type(ns.WishMine) ~= "function" then return "" end
@@ -183,10 +186,22 @@ local function wishSuffix(item)
   local items = good and type(list) == "table" and list.items
   for _, w in ipairs(type(items) == "table" and items or {}) do
     if type(w) == "table" and w.id == item and SPEC_TEXT[w.spec] then
-      return " \194\183 on your wish list (" .. SPEC_TEXT[w.spec] .. ")"
+      return " \194\183 on your BiS list (" .. SPEC_TEXT[w.spec] .. ")"
     end
   end
   return ""
+end
+
+-- True when ns.WishMine() holds item at spec m and not has (219-1, d190: the BIS tag by the main-spec button); a
+-- missing WishMine, a throw or another shape counts as no.
+local function mineBis(item)
+  if type(ns.WishMine) ~= "function" then return false end
+  local good, list = pcall(ns.WishMine)
+  local items = good and type(list) == "table" and list.items
+  for _, w in ipairs(type(items) == "table" and items or {}) do
+    if type(w) == "table" and w.id == item and w.spec == "m" and w.has ~= true then return true end
+  end
+  return false
 end
 
 local function popupTime(o)
@@ -227,6 +242,7 @@ local function draw(cur)
     if canRoll and offers(o.ranges, b.hi) then b:Show() else b:Hide() end
     if done then b:Disable() else b:Enable() end
   end
+  f.bis:SetShown(canRoll and offers(o.ranges, 100) and mineBis(o.item))
   if canRoll then
     f.pass:Show()
     f.close:Hide()
@@ -320,8 +336,13 @@ local function itemLoaded(id)
   if current and current.msg.item == id then redrawSoon() end
 end
 
--- The one roll seam, called only from a range button's click.
+-- The one roll seam, called only from a range button's click. In demo the roll is made up (DemoRaid.MyRoll): no
+-- /roll, which in a real group goes to the group's chat.
 local function rollFor(hi)
+  if current and current.msg.session == "demo" then
+    if type(ns.DemoRaid) == "table" then ns.DemoRaid.MyRoll(hi) end
+    return
+  end
   local ok = M.Compat.Try("RandomRoll", 1, hi)
   if ok ~= true then ns.OpenChat("/roll " .. hi) end
 end
@@ -336,6 +357,7 @@ local function onRoll(self)
 end
 
 local function onChat()
+  if current and current.msg.session == "demo" then return end
   local hi = current and clicked[current.key]
   if hi then ns.OpenChat("/roll " .. hi) end
 end
@@ -399,6 +421,12 @@ local function build()
     b:SetScript("OnClick", safe(onRoll))
     f.rolls[i] = b
   end
+  -- "BIS" just above the 100 button's right end, in the notice line's empty space (no notice while a roll is offered)
+  f.bis = ns.Label(f, T.highlightSmall)
+  f.bis:SetPoint("BOTTOMRIGHT", f.rolls[1], "TOPRIGHT", 0, 2)
+  f.bis:SetText("BIS")
+  f.bis:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+  f.bis:Hide()
   f.rollLine = ns.Label(f, T.highlightSmall)
   f.rollLine:SetPoint("BOTTOMLEFT", PAD, PAD + 4)
   f.rollLine:SetWidth(WIDTH - 2 * PAD - SW - 6)
@@ -549,7 +577,7 @@ drawView = function(cur)
     end
   end
   if #rows == 0 then
-    cv.more:SetText("No wish list for this item in the raid.")
+    cv.more:SetText("No BiS list for this item in the raid.")
   elseif #rows > CV_ROWS then
     cv.more:SetText("and " .. (#rows - CV_ROWS) .. " more")
   else
@@ -592,6 +620,27 @@ local function onOpen(msg, from)
   keepO(msg)
   want(msg, key, t)
 end
+
+-- In demo only: the loot window's own O for its open demo roll (LootWindow.lua) shows the popup, no reader checks and
+-- nothing sent. Each call takes a new demo n, so a roll-off can be clicked again; the session "demo" is never a real
+-- O's (a number), so these keys never mark a real roll. Demo off hides a demo popup and forgets its keys.
+local demoN = 0
+function ns.DemoRollPopup(o)
+  if not M.Demo() or type(o) ~= "table" then return end
+  local msg = {}
+  for k, v in pairs(o) do msg[k] = v end
+  demoN = demoN + 1
+  msg.session, msg.n = "demo", demoN
+  want(msg, keyOf(msg), now())
+end
+
+M.On("demo", function()
+  for _, t in ipairs({ clicked, passed }) do
+    for k in pairs(t) do if string.find(k, " demo.", 1, true) then t[k] = nil end end
+  end
+  if held and held.msg.session == "demo" then held = nil end
+  if current and current.msg.session == "demo" then hide() end
+end)
 
 -- ---------- the W reader ----------
 

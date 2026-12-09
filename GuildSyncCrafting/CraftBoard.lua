@@ -605,6 +605,33 @@ function Board.Lists(board, now, myKeys, canMake, roster)
   return forYou, allOpen, mine
 end
 
+-- #229 (o82): what a heard message did to a request this client cares about. Snapshot before Apply, Move after.
+-- A request new to this client (no snapshot) never moves. claim: my request, a new effective claimer who is not one
+-- of my characters. release, done, cancel: a requester who is not mine, on a request my character was on.
+function Board.Snapshot(req)
+  if type(req) ~= "table" then return nil end
+  local claim = Board.Effective(req)
+  return { claim = claim and claim.key, releasedAt = req.releasedAt or 0, final = req.final ~= nil }
+end
+
+function Board.Move(before, req, myKeys)
+  if not before or type(req) ~= "table" or req.provisional then return nil end
+  myKeys = myKeys or {}
+  if myKeys[req.by] then
+    local claim = Board.Effective(req)
+    if claim and claim.key ~= before.claim and not myKeys[claim.key] then
+      return { kind = "claim", key = claim.key, name = claim.name }
+    end
+    return nil
+  end
+  if not (before.claim and myKeys[before.claim]) then return nil end
+  local kind
+  if req.final and not before.final then kind = req.final.kind
+  elseif not req.final and (req.releasedAt or 0) > before.releasedAt then kind = "release" end
+  if not kind then return nil end
+  return { kind = kind, key = req.by, name = req.byName }
+end
+
 function Board.ShouldAlert(req, now, myKeys, canMake, alerted)
   if alerted and alerted[req.id] then return false end
   if myKeys and myKeys[req.by] then return false end

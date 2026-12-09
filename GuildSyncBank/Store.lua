@@ -29,7 +29,7 @@ local OFFICER = { bank = true, bank_q = true, bank_a = true } -- P rule officer;
 local MERGED = { l = true, t = true, a = true }                 -- families Mine() joins into n = 1 (d772)
 -- families only a character with banker powers writes (d777, AC5, d176);
 -- x (any officer) and m (any member) are not among them
-local BANK_FAMILY = { g = true, t = true, q = true, l = true, a = true, j = true, n = true }
+local BANK_FAMILY = { g = true, t = true, q = true, l = true, a = true, j = true, n = true, w = true, h = true }
 local LISTS = { "receipts", "unpledges", "unsends" }
 local REFUSED_MAX = 500
 local REFRESH_DELAY = 0.5
@@ -105,7 +105,7 @@ local attached = {}                            -- domain -> true | why
 local stores = {}                              -- domain -> the store handed to M.Sync.Attach
 local unheld = {}                              -- family -> { [key] = true } (d784, f5336)
 -- d784, all session-only
-local GUARDED = { l = true, t = true, a = true, q = true, n = true }
+local GUARDED = { l = true, t = true, a = true, q = true, n = true, w = true }
 local FUTURE = 300           -- seconds a rev may lie ahead of now (the hub's Wire.FUTURE, CommWire.lua:16)
 local PEER_WINDOW = 900      -- the hub's PEER_WINDOW (CommSync.lua:32)
 local LONG_WINDOW = 900 + 300 -- the stores' hEvery + hJitter: the first window after a partial first read (f5329)
@@ -308,7 +308,8 @@ local function emptyAtStart()
   if startedEmpty then return startedEmpty end
   local mine = myKey()
   if not mine then return nil end
-  startedEmpty = { l = true, t = true, a = true, q = true, n = true }
+  startedEmpty = {}
+  for family in pairs(GUARDED) do startedEmpty[family] = true end
   for _, byKey in pairs(ns.DB().records) do
     for key in pairs(byKey) do
       local family, _, author = ns.ParseKey(key)
@@ -528,7 +529,8 @@ end
 -- hub's default line) for a body that does not decode.
 
 local SAID = { g = "Scanned the guild bank", t = "Updated the contributions", j = "Read the guild bank gold",
-  n = "Changed the stock minimums", x = "Cancelled a requisition", a = "Answered a request" }
+  n = "Changed the stock minimums", x = "Cancelled a requisition", a = "Answered a request",
+  w = "Changed the watch list", h = "Recorded the week's totals" }
 -- in a fixed order, so entries with the same time always give the same line
 local LEDGER = { { "receipts", "Confirmed a delivery" }, { "unsends", "Cancelled a send" }, { "unpledges", "Removed a pledge" } }
 

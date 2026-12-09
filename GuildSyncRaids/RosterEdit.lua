@@ -57,6 +57,7 @@ local E = {}         -- the card's pieces, made by build
 local memory = {}    -- the demo store (D9): never ns.DB()
 local noted          -- { key, text }: the open draft's publish note, until the next edit or another roster opens
 local drag           -- the running drag: { key = the draft it started on, from = R.Drop's from }, or nil
+local pasting        -- the draft whose paste box is open in place of the guild list (#242), or nil
 
 local function esc(s) return ns.Escape(tostring(s or "")) end
 local function now()
@@ -750,6 +751,17 @@ local function addRaid(dd)
   return true
 end
 
+-- "Fill groups" in the paste box (an edit callback, #242): Raid-Helper's "Groups as rows" text into the draft's groups
+-- (R.PasteGroups); a good fill closes the box and the bar says what was seated.
+local function fillGroups(dd)
+  if not (dd and pasting == open.id) then return nil end
+  local line, why = R.PasteGroups(dd, E.pasteBox:GetText(), ctxFor(dd))
+  if not line then return nil, why end
+  E.said, pasting = line, nil
+  E.pasteBox:SetText("")
+  return true
+end
+
 -- "Copy" on a held card (officers): a new draft of the roster (R.Copy), opened in the editor.
 local function copyHeld()
   if not (officer() and open and open.kind == "held") then return end
@@ -918,6 +930,26 @@ local function build(card)
   E.make = K.Button(body, "Make draft", 100, function() makeDraft() end)
   E.addSignups = K.Button(body, "Add sign-ups", 96, edit(addSignups))
   E.addRaid = K.Button(body, "Add my raid", 92, edit(addRaid))
+  E.pasteGroups = K.Button(body, "Paste groups", 100, function()
+    pasting = (pasting == nil and open and open.id) or nil
+    if not pasting then E.pasteBox:SetText("") end
+    redraw()
+  end)
+  -- the paste box (#242), in the guild list's place while it is open
+  E.paste = K.Card(body, LIST_W, 100) or CreateFrame("Frame", nil, body)
+  E.paste.head = ns.Label(E.paste, T.highlightSmall)
+  E.paste.head:ClearAllPoints()
+  E.paste.head:SetPoint("TOPLEFT", 8, -8)
+  E.paste.head:SetWidth(LIST_W - 16)
+  E.paste.head:SetText("Raid-Helper: Export, Groups as rows. Paste it here.")
+  E.paste.inset, E.pasteBox = ns.InsetTextBox(E.paste, 0)
+  E.paste.inset:ClearAllPoints()
+  E.paste.inset:SetPoint("TOPLEFT", 8, -40)
+  E.paste.inset:SetPoint("BOTTOMRIGHT", -8, 34)
+  E.fill = K.Button(E.paste, "Fill groups", 100, edit(fillGroups))
+  E.fill:ClearAllPoints()
+  E.fill:SetPoint("BOTTOMLEFT", 8, 6)
+  E.paste:Hide()
   -- the bar under the class counts: the hint, an error, or the picked name with its three buttons
   E.hint = ns.Label(body, T.highlightSmall)
   E.hint:SetWordWrap(false)
@@ -931,7 +963,7 @@ local function build(card)
 end
 
 local PARTS = { "title", "detail", "edit", "delete", "back", "name", "raid", "discard", "status", "warn", "note", "publish",
-  "mine", "theirs", "make", "hint", "toReserve", "takeOut", "cancel", "addSignups", "addRaid", "copy", "post" }
+  "mine", "theirs", "make", "hint", "toReserve", "takeOut", "cancel", "addSignups", "addRaid", "copy", "post", "pasteGroups" }
 
 local function showOnly(card, list)
   local on = {}
@@ -991,6 +1023,7 @@ local function drawControls(view, W)
   at(E.make, W - 12 - 100, 35)
   at(E.addRaid, W - 12 - 76 - 6 - 92, 35)
   at(E.addSignups, W - 12 - 76 - 6 - 92 - 6 - 96, 35)
+  at(E.pasteGroups, W - 12 - 76 - 6 - 92 - 6 - 96 - 6 - 100, 35)
 end
 
 -- The bar at (x, y), w wide: an error in orange, else "Picked: <name>" with its buttons, else the hint.
@@ -1073,7 +1106,7 @@ local function drawCard(card, view, L)
   at(E.title, 12, 12)
   local parts = { "back", "name", "sizes", "raid", "discard", "hint", "publish" }
   local c = conflictOf(d)
-  local textW = IW - 76 - 8 - 92 - 6 - 96 - 6
+  local textW = IW - 76 - 8 - 92 - 6 - 96 - 6 - 100 - 6
   if c then
     for _, k in ipairs({ "warn", "mine", "theirs" }) do parts[#parts + 1] = k end
     textW = IW - 76 - 6 - 136 - 6 - 96 - 8
@@ -1081,11 +1114,11 @@ local function drawCard(card, view, L)
     E.warn:SetWidth(textW)
     E.warn:SetText(warnText(c))
   elseif noted and noted.key == open.id then
-    for _, k in ipairs({ "note", "addSignups", "addRaid" }) do parts[#parts + 1] = k end
+    for _, k in ipairs({ "note", "addSignups", "addRaid", "pasteGroups" }) do parts[#parts + 1] = k end
     E.note:SetWidth(textW)
     E.note:SetText(noted.text)
   else
-    for _, k in ipairs({ "status", "addSignups", "addRaid" }) do parts[#parts + 1] = k end
+    for _, k in ipairs({ "status", "addSignups", "addRaid", "pasteGroups" }) do parts[#parts + 1] = k end
     E.status:SetWidth(textW)
     E.status:SetText(d.base and "Draft of a published roster" or "Draft \194\183 not published")
     color(E.status, ns.GREY)
@@ -1153,7 +1186,18 @@ local function draw(card, view, _, _, L)
   local d = drawCard(card, view, EL)
   if not d then sel = nil end
   local at2 = E.peopleAt
-  drawPeople(d, d and at2.x, d and at2.y, d and at2.h)
+  local pasteOpen = d ~= nil and pasting == open.id
+  if not pasteOpen and pasting then -- another roster opened: the box closes empty
+    pasting = nil
+    E.pasteBox:SetText("")
+  end
+  drawPeople(not pasteOpen and d or nil, d and at2.x, d and at2.y, d and at2.h)
+  E.paste:SetShown(pasteOpen)
+  if pasteOpen then
+    E.paste:ClearAllPoints()
+    E.paste:SetPoint("TOPLEFT", at2.x, -at2.y)
+    E.paste:SetSize(LIST_W, at2.h)
+  end
 end
 
 -- No officers field (D2): a held roster opens for everyone; draw keeps drafts to officers.

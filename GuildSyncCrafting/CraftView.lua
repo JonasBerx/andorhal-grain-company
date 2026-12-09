@@ -236,6 +236,53 @@ function CraftView.Book(index, names)
   return out
 end
 
+-- ---------- crafter card (#230) ----------
+
+-- One crafter's card from the index: nil when key has no entry. -> { key, name, own, online, seen, rows, recipes,
+-- shown }: rows in draw order, a { kind = "prof", prof, rank, max, shared } per profession (by name), each followed
+-- by its { kind = "recipe", prof, spell, item, text } rows (by text) that match query (recipe or item name, any case);
+-- recipes counts them all, shown the matching ones.
+function CraftView.CrafterCard(index, names, key, query)
+  local q = lower(query):gsub("^%s+", ""):gsub("%s+$", "")
+  local items = names and names.items or {}
+  local profs, card = {}, nil
+  for _, e in ipairs(index and index.entries or {}) do
+    if e.key == key then
+      card = card or { key = key, name = e.name, own = e.own, online = e.online, seen = e.seen, rows = {},
+                       recipes = 0, shown = 0 }
+      profs[#profs + 1] = e
+    end
+  end
+  if not card then return nil end
+  table.sort(profs, function(a, b) return a.profName < b.profName end)
+  for _, e in ipairs(profs) do
+    card.rows[#card.rows + 1] = { kind = "prof", prof = e.prof, rank = e.rank, max = e.max, shared = e.shared }
+    local list = {}
+    for _, rc in ipairs(e.recipes) do
+      local text = CraftView.RecipeLabel(rc.spell, names)
+      card.recipes = card.recipes + 1
+      if q == "" or contains(text, q) or contains(rc.item and items[rc.item] or "", q) then
+        list[#list + 1] = { kind = "recipe", prof = e.prof, spell = rc.spell, item = rc.item, text = text }
+      end
+    end
+    table.sort(list, function(a, b) return a.text < b.text end)
+    for _, r in ipairs(list) do card.rows[#card.rows + 1] = r end
+    card.shown = card.shown + #list
+  end
+  return card
+end
+
+-- The crafter's rows of CooldownRows' groups, in the groups' order: { { icon, label, row } }.
+function CraftView.CrafterCooldowns(groups, key)
+  local out = {}
+  for _, g in ipairs(groups or {}) do
+    for _, r in ipairs(g.rows) do
+      if r.key == key then out[#out + 1] = { icon = g.icon, label = g.label, row = r } end
+    end
+  end
+  return out
+end
+
 function CraftView.ReagentLines(reagents, names)
   if type(reagents) ~= "table" or #reagents == 0 then return { CraftView.NO_REAGENTS } end
   local out = {}
@@ -295,7 +342,8 @@ function CraftView.BoardRow(req, now, opts)
   }
 end
 
--- opts = { me, myKeys, claim, canMake, roster } -> actions (claim | drop | release | done | cancel | keep), line
+-- opts = { me, myKeys, claim, canMake, roster } -> actions (whisper | claim | drop | release | done | cancel | keep),
+-- line
 function CraftView.Actions(req, now, opts)
   opts = opts or {}
   local actions, claim = {}, opts.claim
@@ -309,7 +357,14 @@ function CraftView.Actions(req, now, opts)
     if opts.me == req.by then return { "keep", "cancel" }, line end
     return actions, line .. " Log in on " .. personName(opts.roster, req.by, req.byName or req.by) .. " to keep or cancel it."
   end
+  -- #229 (o81): Whisper leads for the requester and the one on it, never to an own character or a leaver
+  local function whisper(key)
+    if opts.myKeys and opts.myKeys[key] then return end
+    if opts.roster and not opts.roster[key] then return end
+    actions[#actions + 1] = "whisper"
+  end
   if opts.me == req.by then
+    if claim then whisper(claim.key) end
     -- d215: an expired request of mine can still be marked done or cancelled, not released
     if claim and (req.expiresAt or 0) > (now or 0) then actions[#actions + 1] = "release" end
     actions[#actions + 1] = "done"
@@ -320,6 +375,7 @@ function CraftView.Actions(req, now, opts)
     return actions, "Log in on " .. personName(opts.roster, req.by, req.byName or req.by) .. " to change it."
   end
   if claim and claim.key == opts.me then
+    whisper(req.by)
     actions[#actions + 1] = "drop"
   elseif opts.canMake and (req.expiresAt or 0) > (now or 0) then
     actions[#actions + 1] = "claim"
@@ -336,15 +392,15 @@ local NEW_W = 120 -- New request / Post request column at the area's right
 local DOT = " \194\183 " -- U+00B7 between the by-line's parts
 
 -- The Crafting page's board area for a page pageW x pageH: two card columns when two cards and the gap fit, else one;
--- cards from y 30 under the top tabs (48 under today's flat list buttons); the New request form areaW x 108 at the
+-- cards from y 30 under the top tabs; the New request form areaW x 108 at the
 -- cards' top pushes them 130 down. Pure: the caller places its frames from these numbers.
-function CraftView.BoardLayout(pageW, pageH, flatTabs)
+function CraftView.BoardLayout(pageW, pageH)
   local areaW = pageW - 18
   return {
     areaX = 0, areaTop = TAB_ROW_H, areaW = areaW, areaH = pageH - TAB_ROW_H,
     cols = (areaW >= 2 * CARD_W + CARD_GAP) and 2 or 1,
     colStep = CARD_W + CARD_GAP, cardW = CARD_W, cardH = CARD_H, rowStep = CARD_H + CARD_GAP,
-    cardsTop = flatTabs and 48 or 30,
+    cardsTop = 30,
     formW = areaW, formH = FORM_H, formShift = FORM_SHIFT,
     noteW = areaW - NEW_W - 12 - 280, postX = areaW - NEW_W,
   }
@@ -364,6 +420,8 @@ function CraftView.CraftersLayout(areaW)
     starX = 4, starY = 5, classX = 30, classY = 6, nameX = 54, nameY = 6,
     profX = math.min(232, seenX - 168), seenX = seenX,
     whisperW = 80, whisperH = 22, whisperRight = -4, line2Y = 22,
+    -- #229: Ask for this 96x18 on line 2 (under last seen), 6 left of Whisper
+    askW = 96, askH = 18, askRight = -90, askY = 20,
   }
 end
 
@@ -373,7 +431,7 @@ function CraftView.RecipesLayout(areaW, areaH)
   return {
     bookX = 0, bookY = 0, bookW = 220, bookH = areaH, bookRowH = 22,
     detailX = 230, detailW = areaW - 230, detailH = areaH,
-    rankRight = -130, seenRight = -12,
+    rankRight = -168, seenRight = -78, whisperRight = -12, -- #229: Whisper 60 at the right, then last seen 84, rank 50
   }
 end
 
@@ -432,6 +490,16 @@ end
 function CraftView.AlertLine(req, names, roster)
   return personName(roster, req.by, req.byName or req.by) .. " wants " .. requestItem(req.what, names) .. " x" .. tostring(req.qty or 1)
     .. " on the Work board."
+end
+
+-- #229 (o82): the chat line for a CraftBoard.Move on req. Names from the roster, else the wire text made safe.
+function CraftView.MoveLine(move, req, names, roster)
+  local who = personName(roster, move.key, move.name)
+  local what = requestItem(req.what, names) .. " x" .. tostring(req.qty or 1)
+  if move.kind == "claim" then return who .. " will make your " .. what .. "." end
+  if move.kind == "release" then return who .. " released " .. what .. "; you are no longer on it." end
+  if move.kind == "done" then return who .. " marked " .. what .. " done." end
+  return who .. " cancelled " .. what .. "."
 end
 
 function CraftView.CatchUpLine(n)

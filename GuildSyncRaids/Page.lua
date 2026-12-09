@@ -7,7 +7,7 @@ if not ns.M then return end
 -- Every cell from the string or another player goes through ns.Escape before SetText (API.md GuildSync.Escape).
 -- Owner cards (raid suite F1, plan Task 4): a file later in the TOC sets ns.Cards[name] = { build, draw, officers };
 -- ns.ShowCard(name) puts that card's own K.Card host in the right column (made on its first show), and the header's
--- "My wish list" (wish), "All notes" (notes, officers), "Attendance" (attendance, officers, #181) and "Inspect"
+-- "My BiS list" (wish), "All notes" (notes, officers), "Attendance" (attendance, officers, #181) and "Inspect"
 -- (inspect, #187) buttons toggle it. build and draw each run under M.Safe. An entry's may (#187; a function asked under
 -- M.Safe) must answer exactly true for the card to show; while the roster is not ready such a card is held like an
 -- officers card.
@@ -357,7 +357,7 @@ function ns.BuildPage(page)
   ui.load:SetScript("OnClick", function() M.Safe(ns.StartPaste) end)
   -- The owner cards' buttons, shown by RefreshPage only while their ns.Cards entry exists.
   ui.cards = {}
-  ui.wish = K.Button(page, "My wish list", 110)
+  ui.wish = K.Button(page, "My BiS list", 110)
   ui.wish:SetScript("OnClick", function() M.Safe(toggle, "wish") end)
   ui.notes = K.Button(page, "All notes", 110)
   ui.notes:SetScript("OnClick", function() M.Safe(toggle, "notes") end)
@@ -419,7 +419,7 @@ function ns.RefreshPage(page)
   if not hold then entry = cardFor(S.card) end
   if not entry and not hold then S.card = nil end
   -- The header buttons from the right: Load raid data (fixed at TOPRIGHT -2, 0), Attendance, Inspect, All notes,
-  -- My wish list, 6 px apart. Inspect shows for the leader, an assistant or an officer (ns.MayEdit) once the roster is
+  -- My BiS list, 6 px apart. Inspect shows for the leader, an assistant or an officer (ns.MayEdit) once the roster is
   -- ready.
   local loadOn = (ready and officer) and true or false
   local prev = loadOn and ui.load or nil

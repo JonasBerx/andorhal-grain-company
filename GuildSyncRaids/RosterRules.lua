@@ -713,6 +713,107 @@ function R.Copy(l, t, drafts, heldKeys, keyFn, rows)
   return d
 end
 
+-- ---------- Paste groups (#242, d200) ----------
+
+local ROWS_WHY = "Pick \"Groups as rows\" in Raid-Helper's Export and paste that."
+
+-- The names to try for one pasted seat: the text, then each part around " / ", and each part's name and bracket.
+local function candidates(text)
+  local out = { text }
+  for part in string.gmatch(text .. " / ", "(.-) / ") do
+    out[#out + 1] = part
+    local a, b = string.match(part, "^(.-)%s*%((.-)%)%s*$")
+    if a then out[#out + 1], out[#out + 2] = a, b end
+  end
+  return out
+end
+
+-- A kept seat's name: the text without control characters, cut to 40 bytes on a whole character.
+local function keptName(text)
+  local s = string.gsub(text, "[%z\1-\31\127]", "")
+  local n = 40
+  while #s > 40 do
+    s = cut(s, n)
+    n = n - 1
+  end
+  return s
+end
+
+-- Raid-Helper's "Groups as rows" text into d's groups (an edit, as R.Add): line g fills group g seat by seat, "-"
+-- an empty seat, the groups the paste leaves out empty. A name or one of its parts that R.Eligible takes sits as that
+-- guild member (and leaves the reserve); any other name keeps its seat as written, out (R.Mark names why). A name
+-- seated already is left out. Answers the bar's line, or nil and the sentence.
+function R.PasteGroups(d, text, ctx)
+  if type(d) ~= "table" then return nil, GONE end
+  ctx = ctx or {}
+  if ctx.ready == false then return nil, LOADING end
+  local keyFn = ctx.keyFn or lower
+  local lines = {}
+  for line in string.gmatch(string.gsub(tostring(text or ""), "\r", "") .. "\n", "(.-)\n") do
+    lines[#lines + 1] = string.match(line, "^%s*(.-)%s*$")
+  end
+  while #lines > 0 and lines[#lines] == "" do lines[#lines] = nil end
+  if #lines > 8 then return nil, ROWS_WHY end
+  local rows, named, past = {}, false, false
+  for g, line in ipairs(lines) do
+    local seats = {}
+    for cell in string.gmatch(line .. ", ", "(.-), ") do
+      cell = string.match(cell, "^%s*(.-)%s*$")
+      seats[#seats + 1] = (cell ~= "-" and cell ~= "") and cell or false
+      if seats[#seats] then named, past = true, past or g > #d.groups end
+    end
+    if #seats > 5 then return nil, ROWS_WHY end
+    rows[g] = seats
+  end
+  if not named then return nil, ROWS_WHY end
+  if past then return nil, "This draft has " .. #d.groups .. " groups. Pick a bigger size first." end
+  local seen, res = {}, { seated = 0, marked = 0, twice = 0 }
+  local function seatFor(cell)
+    for _, c in ipairs(candidates(cell)) do
+      local name = R.Name(c)
+      local key = name and keyFn(name)
+      local row = key and not seen[key] and R.Eligible(key, ctx)
+      if row then
+        seen[key] = true
+        return { name = row.name, class = R.Word(row.class), role = R.FirstRole(row.name, key, ctx) }
+      end
+    end
+    local name = keptName(cell)
+    if name == "" then return false end
+    local key = keyFn(name)
+    if key and seen[key] then
+      res.twice = res.twice + 1
+      return false
+    end
+    if key then seen[key] = true end
+    local seat = { name = name, out = true }
+    if R.Mark(seat, ctx) then res.marked = res.marked + 1 end
+    return seat
+  end
+  return apply(d, function(c)
+    c.groups = emptyGroups(c.size)
+    for g = 1, math.min(#rows, #c.groups) do -- a line past the groups holds no name (refused above)
+      local seats = rows[g]
+      for s = 1, 5 do
+        c.groups[g][s] = seats[s] and seatFor(seats[s]) or false
+        if c.groups[g][s] then res.seated = res.seated + 1 end
+      end
+    end
+    for i, x in ipairs(c.reserve) do
+      if seatOk(x) and seen[keyFn(x.name)] then c.reserve[i] = false end
+    end
+    close(c)
+    local parts = { "Filled " .. res.seated .. " seats." }
+    if res.marked == 1 then parts[#parts + 1] = "1 is not a level " .. R.MIN_LEVEL .. " guild member and carries a *." end
+    if res.marked > 1 then
+      parts[#parts + 1] = res.marked .. " are not level " .. R.MIN_LEVEL .. " guild members and carry a *."
+    end
+    if res.twice == 1 then parts[#parts + 1] = "1 named twice was left out." end
+    if res.twice > 1 then parts[#parts + 1] = res.twice .. " named twice were left out." end
+    return table.concat(parts, " ")
+  end, keyFn)
+end
+
 -- What "Post to raid chat" says, one part a click: { { head = "Group 1: ", names = { ... } }, ..., { head =
 -- "Reserve: ", names } } for every group and the reserve that hold someone. A name loses every | (a chat line
 -- cannot carry one).

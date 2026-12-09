@@ -32,6 +32,7 @@ Nights.lua
 Chat.lua
 WishStore.lua
 Loot.lua
+DemoRaid.lua
 SessionWire.lua
 LootPolicy.lua
 NotesStore.lua

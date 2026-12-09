@@ -24,4 +24,5 @@ Health.lua
 Cards.lua
 Page.lua
 PageBanker.lua
+PageInvest.lua
 Search.lua

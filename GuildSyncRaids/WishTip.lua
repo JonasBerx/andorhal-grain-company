@@ -1,7 +1,7 @@
 local _, ns = ...
 if not ns.M then return end
 
--- The tooltip line (ticket 58, wave 4, S6a): with the setting "wish lists in item tooltips" on (wish.tip, off by
+-- The tooltip line (ticket 58, wave 4, S6a): with the setting "BiS lists in item tooltips" on (wish.tip, off by
 -- default) an item tooltip gets one gold line, R.TipLine over ns.Wants. Nothing is sent or saved here.
 --   ns.WishTipLogin()      registers the item post-call once a session, through M.Compat.Try; nothing while off
 --   ns.WishTipState()      false (off) | true (registered) | nil, why

@@ -1,7 +1,7 @@
 local _, ns = ...
 if not ns.M then return end
 
--- My wish list (ticket 58, wave 1): the "wish" owner card (Page.lua's ns.Cards contract), then the two slots other
+-- My BiS list, once "My wish list" (ticket 58, wave 1): the "wish" owner card (Page.lua's ns.Cards contract), then the two slots other
 -- views call, ns.YouWish (the "You tonight" cell) and ns.DrawWants (who on a raid wants an item). The card shows the
 -- last-changed line with ns.WishSent's state (wave 4), the entry box (Paste.lua's multi-line form, in entryBox only:
 -- the kit has no multi-line input), Add, the sentence and the lines it could not read, then one row per item: icon,
@@ -276,7 +276,7 @@ local function build(card)
   P.host = card
   P.title = ns.Label(body, T.normal)
   P.title:SetPoint("TOPLEFT", 12, -26)
-  P.title:SetText("My wish list")
+  P.title:SetText("My BiS list")
   P.state = ns.Label(body, T.highlightSmall, "RIGHT")
   P.state:SetPoint("TOPRIGHT", -12, -27)
   P.changed = ns.Label(body, T.highlightSmall, "RIGHT")
@@ -324,12 +324,12 @@ ns.Cards.wish = { build = build, draw = draw }
 -- A view event (RaidView's shape): a table with a signups list.
 local function isEvent(ev) return type(ev) == "table" and type(ev.signups) == "table" end
 
--- The "You tonight" cell: nil for an empty list or a bad ev, else "wish list: <n> item(s)".
+-- The "You tonight" cell: nil for an empty list or a bad ev, else "BiS list: <n> item(s)".
 function ns.YouWish(ev)
   if not isEvent(ev) then return nil end
   local n = #mine().items
   if n == 0 then return nil end
-  return "wish list: " .. n .. (n == 1 and " item" or " items")
+  return "BiS list: " .. n .. (n == 1 and " item" or " items")
 end
 
 local slots = setmetatable({}, { __mode = "k" }) -- box -> what DrawWants made in it and its last pick
@@ -521,7 +521,7 @@ function ns.DrawWants(box, ev, pick)
     local have = 0
     for key in pairs(signed) do if holders[key] then have = have + 1 end end
     text = m == 0 and "No sign-ups to count yet."
-      or (have .. " of " .. m .. " signed up have a wish list; " .. (m - have) .. " have none.")
+      or (have .. " of " .. m .. " signed up have a BiS list; " .. (m - have) .. " have none.")
   end
   s.count:SetText(text)
   s.count:SetShown(text ~= "")

@@ -191,8 +191,8 @@ local M = GuildSync and GuildSync.RegisterModule({
     S.Checkbox("loothistory", "Raids: read the game's loot history", false, function() return saved("loot", "history") end,
       setLoot("history"), "Reads who rolled what from the game's loot history into the loot log.")
     local function setWish(key) return function(v) if ns.SetWishOption then ns.SetWishOption(key, v) end end end
-    S.Checkbox("wishtip", "Raids: wish lists in item tooltips", false, function() return saved("wish", "tip") end,
-      setWish("tip"), "An item's tooltip says how many wish lists want it. Never in combat. Takes effect at once when"
+    S.Checkbox("wishtip", "Raids: BiS lists in item tooltips", false, function() return saved("wish", "tip") end,
+      setWish("tip"), "An item's tooltip says how many BiS lists want it. Never in combat. Takes effect at once when"
         .. " switched on; switched off, the line stops at once.")
     -- #180 (Pulls.lua): combat logging follows raid instances
     S.Checkbox("combatlog", "Raids: combat log in raid instances", true,

@@ -420,6 +420,43 @@ function CLEAN.n(b)
   end)
 end
 
+-- w: the author's watch list edits by item id (#211): { w = 1 | 0, t }; w = 0 is a removal. An entry in the future
+-- is dropped, as n.
+function CLEAN.w(b)
+  return capMap(b, ns.LIMITS.watchEntries, function(id) int(id, 1, ITEM_MAX, "item") end, function(x)
+    tbl(x, "watch")
+    if x == nil then fail("watch") end
+    local w, t = int(x.w, 0, 1, "watch"), int(x.t, 0, MAX_INT, "time")
+    if not w or not t then fail("watch") end
+    if t > now + ns.LIMITS.future then return nil end
+    return { w = w, t = t }
+  end)
+end
+
+-- h: the guild bank totals of the watched items this banker saw, per UTC week (#211): { [weekStart] = { at, items } }.
+-- A key that is not a week start is refused; a week past this one (as far as LIMITS.future reaches), or whose at lies
+-- outside it or in the future, is dropped; the newest three weeks are kept, at most watchItems items each.
+function CLEAN.h(b)
+  local L = ns.LIMITS
+  local last = ns.Week(now + L.future)
+  local weeks = {}
+  for k in pairs(b) do
+    if int(k, 0, MAX_INT, "week") ~= ns.Week(k) then fail("week") end
+    if k <= last then weeks[#weeks + 1] = k end
+  end
+  table.sort(weeks, byteOrder) -- oldest first: the newest three are the last three
+  local out = {}
+  for i = #weeks, 1, -1 do
+    local k = weeks[i]
+    local e = tbl(b[k], "week") or fail("week")
+    local at = int(e.at, 0, MAX_INT, "time") or fail("time")
+    local items = capMap(tbl(e.items, "items") or {}, L.watchItems, function(id) int(id, 1, ITEM_MAX, "item") end,
+      function(c) return int(c, 0, 1e7, "count") or fail("count") end)
+    if i > #weeks - 3 and at >= k and at < k + ns.WEEK and at <= now + L.future then out[k] = { at = at, items = items } end
+  end
+  return out
+end
+
 function Codec.Clean(family, body, at)
   local fn = CLEAN[family]
   if not fn then return nil, "family" end

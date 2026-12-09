@@ -379,7 +379,7 @@ function ns.Selftest()
     view = ns.View(), now = now() })
 end
 
--- The wish lists' part of the status line (ticket 58, ns.WishStatus in its own file): "; 3 wish lists, sending", or ""
+-- The wish lists' part of the status line (ticket 58, ns.WishStatus in its own file): "; 3 BiS lists, sending", or ""
 -- while that function is absent, answers no text or throws (the hub records the error).
 local function wishPart()
   local f = ns.WishStatus

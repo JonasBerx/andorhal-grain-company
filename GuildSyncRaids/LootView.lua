@@ -6,12 +6,15 @@ if not ns.M then return end
 -- drop); ns.DrawLoot(card, ev, layout, top, view) is called by RaidView.lua, and builds on
 -- the first draw with an ev. Two slots for later tickets: ns.DrawLootBar(bar, ev) above the list (60) and
 -- ns.DrawWants(box, ev, pick) under it (58), each under M.Safe (LOOT-FORMAT.md, "The slots"). In demo the drops are
--- made up here from ns.DemoData()'s pulls and never saved. Every name and item name goes through ns.Escape.
+-- made up here from ns.DemoData()'s pulls, followed by the awards of the demo loot log (DemoRaid.lua), never saved. Every name and item name goes through ns.Escape.
 -- Corrections: for ns.MayEdit() a right-click on a drop opens one flat kit menu (the kit has no submenu, so
 -- Winner, How and Move to open a second menu), and the foot holds "Add a drop" and one input line with Save and
 -- Cancel. Rights and demo are checked again at every click; each change goes through ns.Loot.Change or ns.Loot.Add.
 -- An officer with a complete shared night (LootShare.lua) sees it merged with the own drops, under a "Shared by" line;
 -- a held-only row is imported (ns.LootShareImport) at its first correction. "Share with officers" is the only send.
+-- The "needs a reason" mark (a council-class drop with no reason, ns.Items.IsCouncil) shows only when the raid's loot
+-- method is Loot council (ns.LootMethod, LootWindow.lua; a missing function counts as Roll). The method is read from
+-- this client's own saved data only: a raider's or another officer's client, where it was never set, reads Roll.
 
 local M = ns.M
 local K = M.Kit
@@ -103,7 +106,14 @@ end
 local function sources()
   local d = ns.DemoData()
   local list
-  if type(d) == "table" then list = demoDrops(d) else list = ns.LootList() end
+  if type(d) == "table" then
+    -- a new list each call: the made-up drops, then the demo loot log's awards (DemoRaid.lua, ids from 1001)
+    list = {}
+    for i, r in ipairs(demoDrops(d)) do list[i] = r end
+    for _, r in ipairs(type(ns.DemoRaid) == "table" and ns.DemoRaid.Log() or {}) do list[#list + 1] = r end
+  else
+    list = ns.LootList()
+  end
   local pulls = ns.PullList()
   return type(list) == "table" and list or {}, type(pulls) == "table" and pulls or {}
 end
@@ -553,7 +563,7 @@ end
 
 -- One drop's row; marks is R.Marks of the whole list, size the raid's size by pull. Answers the pick table when it
 -- is the chosen row.
-local function drop(V, i, y, w, rec, marks, size)
+local function drop(V, i, y, w, rec, marks, size, councilOn)
   local r = row(V, i)
   r.recId = rec.id
   r.heldRow = rec.id == nil and rec or nil
@@ -588,7 +598,7 @@ local function drop(V, i, y, w, rec, marks, size)
   if m.state == "other" then parts[#parts + 1] = "seen going to " .. esc(m.other) end
   if rec.src == "seen" and m.award then parts[#parts + 1] = "awarded to " .. esc(R.Winner(m.award)) end
   local gone = rec.gone == true
-  if rec.src ~= "seen" and not gone and rec.why == nil then
+  if councilOn and rec.src ~= "seen" and not gone and rec.why == nil then
     local council = type(Items) == "table" and type(Items.IsCouncil) == "function" and Items.IsCouncil(rec.item, size[rec.pull])
     if council == true then parts[#parts + 1] = NEEDS end
   end
@@ -690,11 +700,13 @@ function ns.DrawLoot(card, ev, layout, top, view)
   for _, p in ipairs(pulls) do
     if type(p) == "table" and p.at ~= nil and type(p.people) == "table" then size[p.at] = #p.people end
   end
+  -- the "needs a reason" mark: only for a raid whose loot method, saved on this client, is Loot council
+  local councilOn = type(ns.LootMethod) == "function" and ns.LootMethod(ev) == "council"
   local i, y, pick = 0, 0, nil
   local function rows(recs)
     for _, rec in ipairs(recs) do
       i = i + 1
-      pick = drop(V, i, y, LW, rec, marks, size) or pick
+      pick = drop(V, i, y, LW, rec, marks, size, councilOn) or pick
       y = y + ROW_H
     end
   end

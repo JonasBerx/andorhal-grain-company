@@ -7,8 +7,9 @@
 --                           officer-domain record, d781), and the chosen tab
 --   ns.Page.Open(id)        choose tab id on the built page and redraw (t58 V4: Running low -> Banker)
 --   ns.Page.Filter(text)    -> true | nil: put text in the Contents search box of the built page, no redraw (s6)
+--   ns.Page.ItemBox(parent, width, hint, viewOf) ; ns.Page.Parse(box, view)   the item box with suggestions (#211)
 -- Page.lua puts Guild bank (id contents), Requisitions, Requests and Mine first in ns.TABS (#195 3c); later entries
--- (PageBanker.lua: Contributions, then Banker last) follow and are all loaded when the page builds. Every action goes through ns.Do; every text from another player goes through
+-- (PageBanker.lua: Contributions, then Banker last; PageInvest.lua: Investments before Banker) follow and are all loaded when the page builds. Every action goes through ns.Do; every text from another player goes through
 -- GuildSync.Escape.
 
 local _, ns = ...
@@ -39,11 +40,12 @@ local function act(verb, args)
   M.RefreshPage()
 end
 
--- Name candidates for item entry (I20): every item in the view's contents, requisitions and requests.
+-- Name candidates for item entry (I20): every item in the view's contents, requisitions, requests and watch list.
 local function candidates(view)
   local ids, seen = {}, {}
   local function add(id) if id and not seen[id] then seen[id] = true ids[#ids + 1] = id end end
   for id in pairs(view and view.items or {}) do add(id) end
+  for id in pairs(view and view.watch or {}) do add(id) end
   for _, req in ipairs(view and view.reqs or {}) do add(req.item) end
   for _, q in ipairs(view and view.requests or {}) do add(q.item) end
   return ids
@@ -337,7 +339,7 @@ end
 local function suggest(ui, user)
   closeSuggest(ui)
   local query = textOf(ui.item):match("^%s*(.-)%s*$")
-  local view = ui.data and ui.data.view
+  local view = ui.viewOf()
   if not (user and view) or #query < 2 or query:find("|", 1, true) or query:match("^%d+$") then return end
   local groups = { {}, {} }
   for _, id in ipairs(ns.Items.Search(query, candidates(view))) do
@@ -355,15 +357,27 @@ local function suggest(ui, user)
   ui.menu = M.Kit.MatchMenu(ui.item, entries, function(e) ui.item:SetText(e.value) end, "No matching item")
 end
 
+-- Page.ItemBox(parent, width, hint, viewOf) -> box: Cards.ItemBox, the shift-click target while focused, and the #206
+-- suggestion menu under it (viewOf() answers the view the names come from); Requests and Investments (#211). Page.Parse(box, view)
+-- -> id | nil, why reads it.
+function Page.ItemBox(parent, width, hint, viewOf)
+  local box = ns.Cards.ItemBox(parent, width, hint)
+  local st = { viewOf = viewOf }
+  st.item = box
+  itemEntry(box)
+  box:HookScript("OnTextChanged", function(_, user) M.Safe(suggest, st, user) end)
+  box:HookScript("OnHide", function() M.Safe(closeSuggest, st) end)
+  return box
+end
+
+function Page.Parse(box, view) return ns.Items.Parse(textOf(box), candidates(view)) end
+
 local function buildRequests(frame)
   local ui = { cards = ns.Cards.List(frame, 60) }
   uis[frame] = ui
   ui.panel = ns.Cards.FormCard(ui.cards.form, "Ask the bank")
-  ui.item = ns.Cards.ItemBox(ui.panel, 200, "Item: shift-click or name") -- 200: the hint on one line (#204)
-  ui.item:SetPoint("TOPLEFT", ui.panel, "TOPLEFT", 12, -30)
-  itemEntry(ui.item)
-  ui.item:HookScript("OnTextChanged", function(_, user) M.Safe(suggest, ui, user) end)
-  ui.item:HookScript("OnHide", function() M.Safe(closeSuggest, ui) end)
+  ui.item = Page.ItemBox(ui.panel, 200, "Item: shift-click or name", function() return ui.data and ui.data.view end)
+  ui.item:SetPoint("TOPLEFT", ui.panel, "TOPLEFT", 12, -30) -- 200: the hint on one line (#204)
   ui.count = ns.Cards.Box(ui.panel, 50, "Count")
   ui.count:SetPoint("LEFT", ui.item, "RIGHT", 8, 0)
   ui.note = ns.Cards.Box(ui.panel, 200, "Note (optional)")
@@ -374,7 +388,7 @@ local function buildRequests(frame)
   ui.count.nextEditBox, ui.note.previousEditBox = ui.note, ui.count
   ui.ask:SetScript("OnClick", function()
     M.Safe(function()
-      local id, why = ns.Items.Parse(textOf(ui.item), candidates(ui.data and ui.data.view))
+      local id, why = Page.Parse(ui.item, ui.data and ui.data.view)
       if not id then GuildSync.Say(why) return end
       act("ask", { item = id, count = tonumber(textOf(ui.count)), note = textOf(ui.note) })
     end)

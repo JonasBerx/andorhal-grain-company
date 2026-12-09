@@ -13,6 +13,14 @@
 --   gold = { total, guild = { money, at, by } | nil }   the guild bank's gold only; total is it, else 0 (d177)
 --   mins = { [id] = { min, raid, at, by, n } }   min 0 is a clear; n = bank characters holding an entry for id
 --   low  = { { id, have, min, short, raid } }    short desc, then id ; raid = { { id, have, min, low } } low first, then id
+--   watch  = { [id] = { on, at, by, n } }   #211: per item the newest w1 entry over the bankers; n = authors holding one
+--   invest = { { id, now, this, thisWhy, last, lastWhy } }   the watched items (on), the first LIMITS.watchItems by id:
+--            now from items (0 when not held); this = now - the end of last week, last = the end of last week - the end
+--            of the week before; a week's end per item is the newest h1 entry (any banker) holding it. A change that
+--            cannot be told gives its why instead: "no scan this week", "no scan last week", "no scan the week before"
+--            (no h1 entry that week; this week also not when the guild bank was scanned since its start) or
+--            "not watched then" (that week's entries do not hold the item)
+--   weekEnds = { [weekStart] = { [id] = { count, at, by } } }   those week ends (Scan's h1 write compares with them)
 --   ns.Derive.GUILD  the guild bank's holder key in items[id].by (holds "~", so it is never a member key)
 -- Every family is read over all n through ns.ParseKey. Order: drop whole records (key, author, B5, roster, time),
 -- then requisitions, pledges, sends, receipts, overrides, cancels, status, expiry, answers, requests, contents, contributions.
@@ -25,7 +33,7 @@ ns.Derive = Derive
 
 local DAY = 86400
 Derive.GUILD = "~guild"
-local BANK_FAMILIES = { g = true, t = true, q = true, l = true, a = true, j = true, n = true }
+local BANK_FAMILIES = { g = true, t = true, q = true, l = true, a = true, j = true, n = true, w = true, h = true }
 
 function Derive.TimeOk(t, now)
   if type(t) ~= "number" or t ~= t or t == math.huge or t == -math.huge then return false end
@@ -53,8 +61,10 @@ local function bodyTimes(family, body, out)
   elseif family == "j" then
     add(body.scanned)
     opt(body.guildAt)
-  elseif family == "n" then
+  elseif family == "n" or family == "w" then
     for _, e in pairs(body) do add(f(e, "t")) end
+  elseif family == "h" then
+    for _, e in pairs(body) do add(f(e, "at")) end
   elseif family == "l" then
     for _, r in ipairs(type(body.receipts) == "table" and body.receipts or {}) do add(f(r, "at")); opt(f(r, "sent")) end
     for _, u in ipairs(type(body.unpledges) == "table" and body.unpledges or {}) do add(f(u, "at")) end
@@ -99,7 +109,7 @@ function Derive.State(records, ctx)
     ignored = {}, aged = {}, slots = {} }
 
   -- 1. whole records: kept ones grouped by family as { key, n, author, body }
-  local fam = { g = {}, t = {}, q = {}, l = {}, a = {}, x = {}, m = {}, j = {}, n = {} }
+  local fam = { g = {}, t = {}, q = {}, l = {}, a = {}, x = {}, m = {}, j = {}, n = {}, w = {}, h = {} }
   for _, domain in pairs(type(records) == "table" and records or {}) do
     for key, rec in pairs(type(domain) == "table" and domain or {}) do
       local family, n, author
@@ -356,6 +366,64 @@ function Derive.State(records, ctx)
     if x.low ~= y.low then return x.low end
     return x.id < y.id
   end)
+
+  -- the watch list (#211): per item the newest t over every banker's w1 (a tie: w = 1, then the lower author)
+  view.watch, view.invest = {}, {}
+  for _, s in ipairs(fam.w) do
+    for id, x in pairs(s.body) do
+      if isItem(id) and type(x) == "table" and int(x.w, 0, 1) and isNum(x.t) then
+        local had = view.watch[id]
+        local n = had and had.n + 1 or 1
+        if not had or x.t > had.at or (x.t == had.at and ((x.w == 1 and not had.on) or (x.w == 1) == had.on and s.author < had.by)) then
+          view.watch[id] = { on = x.w == 1, at = x.t, by = s.author, n = n }
+        else
+          had.n = n
+        end
+      end
+    end
+  end
+  -- the week ends: ends[week][id] = { count, at } from the newest h1 entry holding id; seen[week] = any entry
+  local WEEK = ns.WEEK
+  local W0 = ns.Week(now)
+  local ends, seen = {}, {}
+  for _, s in ipairs(fam.h) do
+    for wk, e in pairs(s.body) do
+      if int(wk, 0, 9999999999999) and ns.Week(wk) == wk and type(e) == "table" and isNum(e.at) and e.at >= wk
+          and e.at < wk + WEEK and type(e.items) == "table" then
+        seen[wk] = true
+        ends[wk] = ends[wk] or {}
+        for id, c in pairs(e.items) do
+          local had = ends[wk][id]
+          if isItem(id) and int(c, 0, 1e7) and (not had or e.at > had.at or (e.at == had.at and s.author < had.by)) then
+            ends[wk][id] = { count = c, at = e.at, by = s.author }
+          end
+        end
+      end
+    end
+  end
+  local function weekEnd(wk, id)
+    local e = ends[wk] and ends[wk][id]
+    if e then return e.count end
+    return nil, seen[wk] and "not watched then" or nil
+  end
+  view.weekEnds = ends
+  local ids = {}
+  for id, w in pairs(view.watch) do if w.on then ids[#ids + 1] = id end end
+  table.sort(ids)
+  local scanned0 = seen[W0] or (view.guild ~= nil and view.guild.scanned >= W0)
+  for i = 1, math.min(#ids, L.watchItems) do
+    local id = ids[i]
+    local row = { id = id, now = view.items[id] and view.items[id].total or 0 }
+    local e1, why1 = weekEnd(W0 - WEEK, id)
+    local e2, why2 = weekEnd(W0 - 2 * WEEK, id)
+    if not scanned0 then row.thisWhy = "no scan this week"
+    elseif e1 then row.this = row.now - e1
+    else row.thisWhy = why1 or "no scan last week" end
+    if not e1 then row.lastWhy = why1 or "no scan last week"
+    elseif e2 then row.last = e1 - e2
+    else row.lastWhy = why2 or "no scan the week before" end
+    view.invest[i] = row
+  end
 
   -- 5. contributions: summed across every bank character's t<n>; this month through ns.Month (UTC)
   local month = ns.Month(now)

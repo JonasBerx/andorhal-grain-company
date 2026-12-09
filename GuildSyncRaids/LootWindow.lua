@@ -14,19 +14,31 @@ if not ns.M then return end
 --   ns.RollSlash()                /gsraids roll: the page, then the Loot tab's window for the shown raid when that tab
 --                                 shows it (the bar's click too), else the loot card
 --   ns.SetSessionOption(key, v) -> true | nil  writes rollTime, send, council or give in GuildSyncRaidsDB.session
+--   ns.LootMethod(ev) -> "roll" | "sr" | "council"  ev's saved loot method (the item list's method), read from
+--                                 GuildSyncRaidsDB.nights without making a night; anything else answers "roll"
 -- Only the raid leader, an assistant or the party leader runs the loot (ns.Leads("player")); anyone may see the list.
 -- The item list: { items = { { n, item, suffix, count, from } }, done = {}, next } in ns.Night(<shown raid>).session
--- while a raid is shown, else in a session-only table; demo always uses its own session-only table. n is the list's
+-- while a raid is shown, else in a session-only table; demo uses DemoRaid.State() (DemoRaid.lua). n is the list's
 -- next number (1-999), never reused. Items come from the item box (a typed or pasted link or id, or a shift-click
 -- through ns.Items.Box), "From raid chat" (the player's own raid lines of the last 2 minutes) and the boss loot window
 -- (ns.OnLootWindow on LOOT_OPENED, merged by item and suffix, never doubled on a re-open).
--- Kinds: each row is a Roll or a Council item (ns.LootPolicy over ns.Items.Info, the raid size and the flags); the
--- size is the linked lineup's (ns.Lineups), else GetInstanceInfo's, else the group's. A hand choice is saved on the
+-- The loot method (219-2, d199): list.method = "sr" (Soft reserve) | "council" (Loot council), nil = Roll (the default;
+-- fixList drops any other value). The method button ("Loot: Roll" | "Loot: SR" | "Loot: Council"; leading only)
+-- opens a menu of
+-- Roll, Soft reserve and Loot council; a pick saves it on the shown list (the raid's night; the loose and demo lists
+-- keep it in memory), closes the Reserve list form outside Soft reserve and the council form and view outside Loot
+-- council, and sends nothing (an open roll goes on). Under Roll every row rolls; Kinds and Reserves below apply only
+-- under their method.
+-- Kinds (Loot council only; else every row is a Roll row and hand kinds, cases and flags are not read): each row is
+-- a Roll or a Council item (ns.LootPolicy over ns.Items.Info, the raid size and the flags); the size is the linked
+-- lineup's (ns.Lineups), else GetInstanceInfo's, else the group's. A hand choice is saved on the
 -- row as kind ("roll" | "council") and case ("time" | "nobody": why a council item went to a roll, recorded through
 -- RR.CouncilWhy). The raid leader's council flags, set before the first pull (ns.PullRules, ns.PullList), are saved
 -- as ns.Night(<shown raid>).flagged = { [itemId] = true }. A Council row opens the council form (winner, reason,
 -- others considered), which records how "council" through RR.CouncilRecord; Change on a council award uses the same form.
--- Reserves: "Reserve list" (leading only) opens a paste form on the card. Save reads it (RR.ReserveParse,
+-- Reserves (Soft reserve only; no item is a council item there, and a hand "roll" from Roll for everyone is kept):
+-- "Reserve list" (leading only; it takes the method button's place on the item row, the method button going to a line
+-- of its own below) opens a paste form on the card. Save reads it (RR.ReserveParse,
 -- RR.ReserveCheck against the raid roster, the size and the council items) and writes ns.Night(<shown raid>).reserves
 -- = { by, at, rows = { { key, item, suffix } } } (the counted rows; at above the saved one), then sends one L; with
 -- the raid roster unknown (no group) or no line read nothing is saved. Pick on a "not in the raid" line maps the
@@ -38,7 +50,13 @@ if not ns.M then return end
 -- raid is a Reserved row: two or more start a reserved roll (RR.Open's opts.reserved, an O of kind S on 100 and 99,
 -- RR.ReserveLine), one is "Assign to <name>" (RR.ReserveRecord, how sr); "Roll for everyone" in its menu makes it a
 -- Roll row. Each sr award spends the reserve in night.used = { [ref] = { key, item } } (RR.ReserveUse; a Change moves
--- or clears it). In demo the three keys live in this file's memory and nothing is sent.
+-- or clears it). In demo the three keys live in DemoRaid.Res(), which starts with a made-up list, and nothing is sent.
+-- Demo (#244): the player leads a made-up raid (DemoRaid.Roster) and the list starts with made-up drops. Start roll
+-- and Roll again plan the raiders' rolls (DemoRaid.Plan, added at their delays) and open the player's own popup
+-- (ns.DemoRollPopup); the popup's click comes back through ns.DemoRollIn. No chat roll counts in a demo roll. Awards
+-- and Changes go to the demo loot log (DemoRaid.Record, DemoRaid.Change); a demo roll ends with any "demo" event.
+-- Under Soft reserve the made-up reserve list settles rows; under Loot council the demo's sword is a Council row and
+-- the council view lists the made-up raiders who want it (#244 part 2).
 -- Every library (Items, Group, Nights, Chat, RollRules, LootPolicy, Store, PullRules) is read at call time.
 -- Every handler runs under M.Safe. Text from another player or typed by this one goes through ns.Escape before SetText.
 -- Sends (raids_r through ns.SendRaidsR, read at the moment of sending; LOOT-SESSION-FORMAT.md): from a click only, and
@@ -56,8 +74,11 @@ if not ns.M then return end
 -- master loot (GiveMasterLoot), once, from the click, only when the record was accepted; a failure shows one "Not handed over: <why>" line.
 -- Layout: state and inputs, the list, the hand-over, the roll, the bar, the content (build, draw), the room and the
 -- card, the slash and the settings.
--- The board, top to bottom: the hint and the item row (box, From raid chat, Reserve list), the why
--- line, the roll block (V.roll, an outlined Kit.Inset: head, wish line, roll rows, outcome, buttons right to left,
+-- A counted main-spec roll row (group 1 or 2) whose key holds the item at spec m and not has on its BiS list (ns.Wants)
+-- gets the note "BIS" first (219-1, d190); the roll order does not read the list.
+-- The board, top to bottom: the hint and the item row (box, From raid chat, the method button; under Soft reserve
+-- Reserve list there and the method button on a line of its own below), the why
+-- line, the roll block (V.roll, an outlined Kit.Inset: head, BiS line, roll rows, outcome, buttons right to left,
 -- typing row), the Reserve list form, the hand form, the council form and view, the two lists (To roll (n), Done (n):
 -- side by side from STACK_W, else stacked; two-line rows), and the foot line ("Loot log" on the tab only). The room's
 -- height decides what gives way (Done folds, then the roll rows go down to 1, then To roll folds). Class colours
@@ -86,8 +107,10 @@ end
 
 local function esc(s) return ns.Escape(tostring(s or "")) end
 
--- true only when ns.Leads("player") answers true; a missing function counts as not allowed.
+-- true only when ns.Leads("player") answers true; a missing function counts as not allowed. In demo the player runs
+-- the made-up raid (DemoRaid.lua), so it is always true.
 local function leads()
+  if M.Demo() == true then return true end
   if type(ns.Leads) ~= "function" then return false end
   local a = ns.Leads("player")
   return Plain(a) == true
@@ -109,7 +132,6 @@ end
 -- ---------- the item list ----------
 
 local loose = { items = {}, done = {}, next = 0 } -- no raid shown
-local demoList = { items = {}, done = {}, next = 0 }
 
 local function whole(v, lo, hi) return type(v) == "number" and v % 1 == 0 and v >= lo and v <= hi end
 
@@ -131,6 +153,7 @@ local function fixList(s)
   s.items = keep(type(s.items) == "table" and s.items or {}, goodRow)
   s.done = keep(type(s.done) == "table" and s.done or {}, goodDone)
   if not whole(s.next, 0, MAX_N) then s.next = 0 end
+  if s.method ~= "sr" and s.method ~= "council" then s.method = nil end
   for _, r in ipairs(s.items) do if r.n > s.next then s.next = r.n end end
   return s
 end
@@ -146,9 +169,21 @@ local function shownEvent()
   return ev
 end
 
+-- The demo's list: DemoRaid's state for this demo session, started once with its made-up drops (rows from 1).
+local function demoList()
+  local D = ns.DemoRaid
+  local st = type(D) == "table" and D.State() or nil
+  if not st then return fixList({}) end
+  if not st.list then
+    st.list = { items = {}, done = {}, next = 0 }
+    for i, id in ipairs(D.Drops()) do st.list.items[i] = { n = i, item = id, count = 1, from = "demo" } st.list.next = i end
+  end
+  return st.list
+end
+
 -- -> the item list of the shown raid, else the session-only table.
 local function currentList()
-  if M.Demo() == true then return demoList end
+  if M.Demo() == true then return demoList() end
   local ev = shownEvent()
   local key = ev and ev.id
   local night = key ~= nil and type(ns.Night) == "function" and ns.Night(key) or nil
@@ -247,8 +282,30 @@ local function firstPullDone(ev)
   return false
 end
 
--- A row's kind -> "roll" | "council", reason | nil, hand. A hand choice saved on the row (r.kind) wins.
-local function kindOf(r, size, flags)
+-- The list's loot method -> "roll" | "sr" | "council" (anything but "sr" or "council" is Roll).
+local METHODS = { sr = true, council = true }
+local function methodOf(list)
+  local m = type(list) == "table" and list.method or nil
+  return METHODS[m] and m or "roll"
+end
+
+-- ev's saved loot method, read from GuildSyncRaidsDB.nights without making a night -> "roll" | "sr" | "council".
+function ns.LootMethod(ev)
+  if type(ev) ~= "table" or ev.id == nil or type(ns.DB) ~= "function" then return "roll" end
+  local db = ns.DB()
+  local nights = type(db) == "table" and rawget(db, "nights") or nil
+  local night = type(nights) == "table" and rawget(nights, tostring(ev.id)) or nil
+  return methodOf(type(night) == "table" and rawget(night, "session") or nil)
+end
+
+-- A row's kind under method -> "roll" | "council", reason | nil, hand. Outside Loot council every row rolls (under
+-- Soft reserve a hand "roll" stays a hand choice, so Roll for everyone still clears the reserve); under Loot council
+-- a hand choice saved on the row (r.kind) wins.
+local function kindOf(r, size, flags, method)
+  if method ~= "council" then
+    if method == "sr" and r.kind == "roll" then return "roll", nil, true end
+    return "roll", nil, false
+  end
   if r.kind == "roll" or r.kind == "council" then return r.kind, nil, true end
   local LP = ns.LootPolicy
   if type(LP) ~= "table" or type(LP.Kind) ~= "function" then return "roll", "loading" end
@@ -265,7 +322,7 @@ end
 -- A row's kind, read now for the list's own raid.
 local function kindNow(r)
   local size, flags = policyNow()
-  return kindOf(r, size, flags)
+  return kindOf(r, size, flags, methodOf(currentList()))
 end
 
 -- -> row n of list, or nil.
@@ -518,6 +575,18 @@ end
 
 local function demo() return M.Demo() == true end
 
+-- The demo loot log's id for rec (DemoRaid.lua), or nil.
+local function demoRecord(rec)
+  return type(ns.DemoRaid) == "table" and ns.DemoRaid.Record(rec) or nil
+end
+
+-- The raid roster as ns.RaidRoster answers it; in demo DemoRaid's made-up raid (the player and the raiders) only.
+local function rosterList()
+  if demo() then return type(ns.DemoRaid) == "table" and ns.DemoRaid.Roster() or {} end
+  local roster = type(ns.RaidRoster) == "function" and ns.RaidRoster() or nil
+  return roster
+end
+
 -- The one chat path: ns.SayLine on the channel for this group, from a click only, never in demo.
 local function sayLine(text)
   if demo() or type(ns.SayLine) ~= "function" then return end
@@ -620,7 +689,7 @@ end
 
 -- The raid roster as { [key] = name }, or nil when RaidRoster answers no list (no group, combat with no earlier read).
 local function raidMap()
-  local roster = type(ns.RaidRoster) == "function" and ns.RaidRoster() or nil
+  local roster = rosterList()
   if type(roster) ~= "table" then return nil end
   local map = {}
   for _, m in ipairs(roster) do
@@ -631,9 +700,8 @@ end
 
 -- The table holding reserves, used and names for list: demo's memory table, else ns.Night of the shown raid when
 -- list is the shown list, else nil.
-local demoRes = {}
 local function resStore(list)
-  if demo() then return demoRes end
+  if demo() then return type(ns.DemoRaid) == "table" and ns.DemoRaid.Res() or nil end
   local ev = shownEvent()
   if ev == nil or list ~= currentList() then return nil end
   local night = type(ns.Night) == "function" and ns.Night(ev.id) or nil
@@ -652,7 +720,8 @@ end
 -- names } (the unused reservers in the raid, sorted, with their roster names). ctx = { store, map } read once by
 -- the caller (draw), else read here.
 local function reservedOf(list, r, size, flags, ctx)
-  local kind, _, hand = kindOf(r, size, flags)
+  if methodOf(list) ~= "sr" then return nil end
+  local kind, _, hand = kindOf(r, size, flags, "sr")
   if kind ~= "roll" or hand then return nil end
   ctx = ctx or { store = resStore(list), map = raidMap() }
   local store = ctx.store
@@ -690,7 +759,7 @@ end
 
 -- A 1 s tick while a roll runs: it redraws, and takes the unread count once at the closing moment. It never assigns,
 -- says or records.
-local ticking, tick
+local ticking, tick, demoRolls
 local function startTick()
   if ticking then return end
   ticking = true
@@ -707,6 +776,33 @@ function tick()
   redraw()
   if not R.over then startTick() end
 end
+
+-- In demo only: the made-up raiders' rolls for the open roll (DemoRaid.Plan; only = the named keys or nil), each
+-- added at its delay while the same roll and round are open, and the player's own popup (ns.DemoRollPopup) when the
+-- roll is open to the player (no names, or the player's key among them).
+function demoRolls(only, ranges)
+  local D = ns.DemoRaid
+  if not R or not R.demo or type(D) ~= "table" then return end
+  local S, round = R, R.rr.round
+  for _, p in ipairs(D.Plan(ranges, R.rr.rollTime, only) or {}) do
+    M.After(p.delay, function()
+      M.Safe(function()
+        if R ~= S or R.rr.round ~= round then return end
+        if RR.Add(R.rr, { name = p.name, key = p.key, roll = p.roll, lo = 1, hi = p.hi }, now()) then redraw() end
+      end)
+    end)
+  end
+  if (only == nil or only[ns.MyKey()]) and type(ns.DemoRollPopup) == "function" then ns.DemoRollPopup(R.o) end
+end
+
+-- The player's own demo roll (DemoRaid.MyRoll) into the open demo roll.
+function ns.DemoRollIn(r)
+  if not R or not R.demo or not demo() then return end
+  if RR.Add(R.rr, r, now()) then redraw() end
+end
+
+-- A demo roll ends with the demo (on or off).
+M.On("demo", function() if R and R.demo then R.row.rolling = nil R = nil end end)
 
 -- only: { [key] = true } for a roll among named keys on 100 (RR.Open's opts.only), or nil for an open roll.
 -- reserved: the reservers' keys (sorted) for a reserved roll on 100 and 99 (RR.Open's opts.reserved), or nil.
@@ -725,7 +821,7 @@ local function startRoll(list, n, only, reserved)
   local t = now()
   if type(list.session) ~= "number" then list.session = t end
   local group = {}
-  local roster = type(ns.RaidRoster) == "function" and ns.RaidRoster() or nil
+  local roster = rosterList()
   for _, m in ipairs(type(roster) == "table" and roster or {}) do
     if type(m) == "table" and type(m.key) == "string" and type(m.name) == "string" then group[m.key] = m.name end
   end
@@ -738,7 +834,8 @@ local function startRoll(list, n, only, reserved)
   end
   local rr = RR.Open(t, { item = row.item, suffix = row.suffix, count = row.count, rollTime = rollTime,
     group = group, fill = {}, only = only, reserved = set })
-  R = { list = list, row = row, n = row.n, rr = rr, hiddenBase = hiddenNow(), chat = "[" .. itemName(row.item) .. "]" }
+  R = { list = list, row = row, n = row.n, rr = rr, hiddenBase = hiddenNow(), chat = "[" .. itemName(row.item) .. "]",
+    demo = demo() }
   row.rolling = true
   local keys = {}
   if type(only) == "table" then
@@ -752,13 +849,14 @@ local function startRoll(list, n, only, reserved)
   local line = tell(R.o, true, list.session)
   if line then say(joined(dropped, line)) end
   sayLine(reserved and RR.ReserveLine(R.chat, names, rr.rollTime) or RR.OpenLine(R.chat, rr.rollTime))
+  demoRolls(set or only, ranges)
   startTick()
   redraw()
 end
 
--- A roll line from the system chat goes into the open roll (counted or not, with its why).
+-- A roll line from the system chat goes into the open roll (counted or not, with its why); never into a demo roll.
 local function onSystem(text)
-  if not R then return end
+  if not R or R.demo then return end
   local p = RR.ParseRoll(text, rollFormat())
   if not p then return end
   local key = ns.Key(p.name) or string.lower(p.name)
@@ -818,6 +916,9 @@ local function rollAgain()
   if line then say(line) end
   R.over = false
   sayLine(RR.AgainLine(R.chat, names))
+  local tied = {}
+  for _, k in ipairs(keys) do tied[k] = true end
+  demoRolls(tied, { res.hi })
   startTick()
   redraw()
 end
@@ -829,6 +930,7 @@ local function award(picks)
   local S = R
   if not S or #picks == 0 then return end
   local rr, list, row = S.rr, S.list, S.row
+  local case = methodOf(list) == "council" and row.case or nil -- a saved case counts under Loot council only
   local at = now()
   local base = whole(row.placed, 0, MAX_COUNT) and row.placed or 0
   local recs, refused, seen, sendLine = {}, {}, {}, nil
@@ -840,7 +942,7 @@ local function award(picks)
     local place = base + i
     local rec = RR.Record(rr, pick, at, list.session, S.n, place)
     -- a council item rolled for (the row's case) records the council's reason with the roll's
-    if rec and row.case ~= nil then rec.why = RR.CouncilWhy(row.case, rec.why) end
+    if rec and case ~= nil then rec.why = RR.CouncilWhy(case, rec.why) end
     local id, why
     if rec and not demo() then
       local loot = ns.Loot
@@ -850,9 +952,11 @@ local function award(picks)
       else
         refuse("the loot log is missing")
       end
+    elseif rec then
+      id = demoRecord(rec)
     end
     if rec then
-      local d = { n = S.n, place = place, rec = rec, id = id, recorded = demo() or id ~= nil, case = row.case }
+      local d = { n = S.n, place = place, rec = rec, id = id, recorded = demo() or id ~= nil, case = case }
       list.done[#list.done + 1] = d
       recs[#recs + 1] = rec
       if rec.how == "sr" and d.recorded then
@@ -1045,11 +1149,16 @@ local function itemRowMenu(row)
     local r = rowAt(list, n)
     if not r or rolling() then return end
     local size, flags, ev = policyNow()
-    if kindOf(r, size, flags) == "council" then
+    local method = methodOf(list)
+    if method ~= "council" then
+      -- no council entries outside Loot council; Roll for everyone needs a reserved row (Soft reserve only)
+      if reservedOf(list, r, size, flags) then entry("Roll for everyone", function(x) x.kind, x.case = "roll", nil end) end
+      return
+    end
+    if kindOf(r, size, flags, method) == "council" then
       for _, c in ipairs(CASES) do entry(c[2], function(x) x.kind, x.case = "roll", c[1] end) end
     else
       entry("Make it Council", function(x) x.kind, x.case = "council", nil end)
-      if reservedOf(list, r, size, flags) then entry("Roll for everyone", function(x) x.kind, x.case = "roll", nil end) end
     end
     -- the flag: the raid leader's, for a raid shown (never demo or the loose list) where the policy has a council
     if ev == nil or not leads() or size == 10 or size == "party" then return end
@@ -1119,7 +1228,7 @@ local form = { how = "ms" } -- mode "hand" | "change"; done = the done row being
 
 local function rosterName(text)
   local key = ns.Key(text) or string.lower(text)
-  local roster = type(ns.RaidRoster) == "function" and ns.RaidRoster() or nil
+  local roster = rosterList()
   for _, m in ipairs(type(roster) == "table" and roster or {}) do
     if type(m) == "table" and m.key == key and type(m.name) == "string" then return m.name, key end
   end
@@ -1217,6 +1326,8 @@ local function sendChange(d, fix)
         else
           good, why = nil, "the loot log is missing"
         end
+      elseif type(ns.DemoRaid) == "table" then
+        ns.DemoRaid.Change(d.id, fix)
       end
       if good then
         for k, v in pairs(fix) do d.rec[k] = (v ~= false) and v or nil end
@@ -1316,6 +1427,8 @@ local function councilAssign()
         else
           why = "the loot log is missing"
         end
+      else
+        id = demoRecord(rec)
       end
       local d = { n = n, place = place, rec = rec, id = id, recorded = demo() or id ~= nil }
       list.done[#list.done + 1] = d
@@ -1359,6 +1472,8 @@ function assignReserve(list, n, key, name)
         else
           why = "the loot log is missing"
         end
+      else
+        id = demoRecord(rec)
       end
       local d = { n = n, place = place, rec = rec, id = id, recorded = demo() or id ~= nil }
       list.done[#list.done + 1] = d
@@ -1415,12 +1530,8 @@ end
 -- Checks resForm.parsed against map and writes store.reserves (the counted rows, a new at) and the result lines.
 local function commitReserves(store, map, ev)
   local res = resForm.parsed
-  local size, flags = raidSize(ev), flagsOf(ev)
-  local council = {}
-  for _, r in ipairs(res.rows) do
-    if kindOf({ item = r.item }, size, flags) == "council" then council[r.item] = true end
-  end
-  local check = RR.ReserveCheck(res.rows, { size = size, council = council, raid = map,
+  -- the form opens under Soft reserve only, where no item is a council item (219-2)
+  local check = RR.ReserveCheck(res.rows, { size = raidSize(ev), council = {}, raid = map,
     names = type(store.names) == "table" and store.names or {} })
   local rows = {}
   for i, r in ipairs(check.counted) do rows[i] = { key = r.key, item = r.item, suffix = r.suffix } end
@@ -1513,6 +1624,7 @@ end
 -- Opens the form; a held list another player sent is named, since it settles nothing here.
 local function openReserves()
   if not leads() then return end
+  if methodOf(currentList()) ~= "sr" then say("Reserves apply only when the loot is Soft reserve.") redraw() return end
   resForm.open, resForm.from, resForm.lines, resForm.note = true, currentList(), {}, ""
   council.mode, form.mode, form.done = nil, nil, nil -- one form at a time
   if V.rBox then V.rBox:SetText("") end
@@ -1525,6 +1637,34 @@ local function openReserves()
       .. " to settle reserved items."
   end
   redraw()
+end
+
+-- ---------- the loot method (Roll, Soft reserve, Loot council) ----------
+
+-- { method, menu entry, button text }: the button's text is short so it fits its 100 px.
+local METHOD_MENU = { { "roll", "Roll", "Loot: Roll" }, { "sr", "Soft reserve", "Loot: SR" },
+  { "council", "Loot council", "Loot: Council" } }
+local function methodText(m)
+  for _, e in ipairs(METHOD_MENU) do if e[1] == m then return e[3] end end
+end
+
+-- A pick: saved on the shown list (the raid's night, the loose list or demo's, both in memory; nil for Roll); the
+-- forms the new method no longer has close. An open roll goes on; nothing is sent.
+local function setMethod(m)
+  if not leads() then say(LEAD_WHY) redraw() return end
+  local list = currentList()
+  list.method = m ~= "roll" and m or nil
+  if m ~= "sr" then resForm.open = false end
+  if m ~= "council" then council.mode = nil end
+  redraw()
+end
+
+local function methodMenu(owner)
+  K.Menu(owner, function(_, root)
+    for _, e in ipairs(METHOD_MENU) do
+      root:CreateButton(e[2], function() M.Safe(setMethod, e[1]) end)
+    end
+  end)
 end
 
 
@@ -1586,6 +1726,8 @@ local function buildContent(host)
   V.why = ns.Label(body, role("highlightSmall"))
   -- the Reserve list form
   V.resBtn = btn(body, "Reserve list", 100, openReserves)
+  V.methodBtn = K.Button(body, methodText("roll"), 100)
+  V.methodBtn:SetScript("OnClick", function(self) M.Safe(methodMenu, self) end)
   V.res = CreateFrame("Frame", nil, body)
   V.res:SetHeight(1)
   V.rInset, V.rBox = ns.InsetTextBox(V.res, RES_LETTERS) -- the reserves paste box (Page.lua)
@@ -1799,7 +1941,7 @@ do
   -- The table's rows for row of list (RR.CouncilRows).
   local function rowsFor(list, row)
     local raid, guild, last = {}, {}, {}
-    local roster = type(ns.RaidRoster) == "function" and ns.RaidRoster() or nil
+    local roster = rosterList()
     for _, m in ipairs(type(roster) == "table" and roster or {}) do
       if type(m) == "table" and type(m.key) == "string" and type(m.name) == "string" then raid[m.key] = m.name end
     end
@@ -2041,7 +2183,18 @@ local function wishLine(item, map)
       parts[#parts + 1] = esc(map[x.key]) .. tag
     end
   end
-  return #parts > 0 and ("On a wish list: " .. table.concat(parts, ", ")) or ""
+  return #parts > 0 and ("On a BiS list: " .. table.concat(parts, ", ")) or ""
+end
+
+-- { [key] = true } for each list that holds item at main spec and does not have it (219-1, d190: the BIS tag on a
+-- main-spec roll); a missing ns.Wants or a bad row adds nothing.
+local function bisKeys(item)
+  local wants = type(ns.Wants) == "function" and ns.Wants(item) or nil
+  local out = {}
+  for _, x in ipairs(type(wants) == "table" and wants or {}) do
+    if type(x) == "table" and type(x.key) == "string" and x.spec == "m" and not x.has then out[x.key] = true end
+  end
+  return out
 end
 
 -- How many in the raid (map) want item and do not have it.
@@ -2056,7 +2209,7 @@ end
 
 -- One roll row (20 high): name x 0 w 84, spec x 88 w 80, number x 172 w 28, note x 204 to the edge; a not-counted
 -- row: name, then one grey label from x 88 (its roll, range and why).
-local function rollLine(line, e, first, goesFirst, rowW)
+local function rollLine(line, e, first, goesFirst, rowW, bis)
   local c = V.cols[line]
   if not c then
     c = { spec = ns.Label(line, role("highlight")), num = ns.Label(line, role("highlight")),
@@ -2091,6 +2244,7 @@ local function rollLine(line, e, first, goesFirst, rowW)
   c.num:SetText(tostring(e.roll))
   c.num:Show()
   local notes = {}
+  if bis and e.group <= 2 and bis[e.key] then notes[#notes + 1] = "BIS" end
   if first then notes[#notes + 1] = "leads" end
   if goesFirst then notes[#notes + 1] = "main spec goes first" end
   if e.byHand then notes[#notes + 1] = "by hand" end
@@ -2179,6 +2333,7 @@ local function drawRoll(t, w, room, fold)
   local rowW = iw - 22
   local lead1 = rank[1] and rank[1].counted and rank[1] or nil
   local firstOff = false
+  local bis = not fold and bisKeys(rr.item) or nil
   for i, e in ipairs(rank) do
     local line = V.lines[i] or makeRow(V.lineChild, lineMenu)
     V.lines[i] = line
@@ -2187,7 +2342,7 @@ local function drawRoll(t, w, room, fold)
     if e.counted and e.group == 3 and not firstOff and lead1 and lead1.group <= 2 then
       goesFirst, firstOff = true, true
     end
-    rollLine(line, e, e == lead1, goesFirst, rowW)
+    rollLine(line, e, e == lead1, goesFirst, rowW, bis)
     placeRow(line, V.lineChild, i, 20)
   end
   endRows(V.lines, #rank, V.lineChild, 20)
@@ -2263,7 +2418,7 @@ local function drawLists(t, w, y, room, lead, formOn)
     if r.rolling and not (R and R.row == r) then text = text .. " - " .. LOST end
     row.label:SetText(text)
     itemTint(row.label, r.item)
-    local kind, reason, hand = kindOf(r, size, flags)
+    local kind, reason, hand = kindOf(r, size, flags, methodOf(list))
     local res = reservedOf(list, r, size, flags, ctx)
     local names = {}
     for j, name in ipairs(res and res.names or {}) do names[j] = esc(name) end
@@ -2272,7 +2427,7 @@ local function drawLists(t, w, y, room, lead, formOn)
     elseif res then
       kl:SetText("reserved: " .. table.concat(names, ", "))
     else
-      local s = esc(kindText(kind, reason, hand, r.case))
+      local s = esc(kindText(kind, reason, hand, methodOf(list) == "council" and r.case or nil))
       local n = wantCount(r.item, ctx.map)
       if n > 0 then s = s .. " " .. DOT .. " " .. n .. " want it" end
       kl:SetText(s)
@@ -2353,8 +2508,16 @@ local function drawContent(w, h)
   at(box, 0, y)
   box:SetWidth(boxW)
   at(V.chat, lead and (w - 226) or (w - 120), y)
+  -- the item row's right button: Reserve list under Soft reserve (the method button then gets a line of its own
+  -- below: the row has no room for both at 332), else the method button
+  local method = methodOf(currentList())
+  local resOn = lead and method == "sr"
+  V.resBtn:SetShown(resOn)
   at(V.resBtn, w - 100, y)
-  V.resBtn:SetShown(lead)
+  V.methodBtn:SetText(methodText(method))
+  V.methodBtn:SetShown(lead)
+  if resOn then y = y - 28 end
+  at(V.methodBtn, w - 100, y)
   y = y - 28
   local whyText = V.why:GetText()
   local hasWhy = type(whyText) == "string" and whyText ~= ""
