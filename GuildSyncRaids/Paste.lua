@@ -96,8 +96,9 @@ local function readPaste(text)
   local held = Rules.Held(ns.DB().records, t)
   if plan then
     local rb = plan.readback
-    P.read:SetText("Read: " .. rb.raids .. " raids, " .. rb.signups .. " sign-ups, " .. rb.teams .. " teams, data "
-      .. ago(t - (rb.at or rb.gen)) .. " old")
+    local function count(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+    P.read:SetText("Read: " .. count(rb.raids, "raid") .. ", " .. count(rb.signups, "sign-up") .. ", "
+      .. count(rb.teams, "team") .. ", data " .. ago(t - (rb.at or rb.gen)) .. " old")
     if held then
       P.held:SetText("Held now: data from " .. ns.When("%H:%M", held.at or held.gen) .. " by "
         .. ns.Who(rows, held.by) .. ": this paste is newer")

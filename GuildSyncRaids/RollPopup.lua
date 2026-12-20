@@ -453,14 +453,8 @@ local function itemName(id)
   return type(info) == "table" and type(info.name) == "string" and info.name or ("item #" .. tostring(id))
 end
 
--- The first event of ns.View().events that ns.Tonight calls tonight, or nil (date read at call time).
-local function tonightEvent()
-  local view = ns.View()
-  local t = now()
-  for _, ev in ipairs(type(view) == "table" and type(view.events) == "table" and view.events or {}) do
-    if type(ev) == "table" and ns.Tonight(ev, t, date) then return ev end
-  end
-end
+-- Tonight's raid (Tools.lua ns.TonightRaid: the one that starts first), or nil.
+local function tonightEvent() return (ns.TonightRaid()) end
 
 -- The first pull's time of tonight's raid, or nil.
 local function firstPull()

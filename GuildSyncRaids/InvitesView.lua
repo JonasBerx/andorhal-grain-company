@@ -8,8 +8,8 @@ if not ns.M then return end
 -- Tonight section also shows each row's invite result (declined, in another group, not found; ns.InviteResult), and,
 -- only while the keyword option is on (ns.KeywordState), the Keyword and Announce buttons, the gold ON line and the
 -- "Asked for an invite" list; with a function missing there is no mark and no keyword row.
--- Nothing acts without a click: Invite, Invite next, Whisper, Copy missing, Sort groups, Keyword, Announce and the
--- source switch run only from OnClick, each through a function looked up on ns at click time (Tools.lua holds the
+-- Nothing acts without a click: Invite, Invite next, Whisper, Copy missing, Setup, Sort groups, Keyword, Announce and
+-- the source switch run only from OnClick, each through a function looked up on ns at click time (Tools.lua holds the
 -- acting side, including the one exception, a keyword whisper's invite while the switch is on; InviteRules.lua the
 -- rules).
 
@@ -31,7 +31,7 @@ local SB = 22 -- the scrollbar's room on the right (ns.ScrollArea)
 local GONE_DONE = "This raid is no longer in the list: nothing was done." -- a Tonight tab click, the same
 local NO_READ = "In combat: read after the fight"
 local NOBODY = "Nobody is invited, offline or a stand-in online."
-local STEPS = { "Invite", "Sort groups", "Ready check" }
+local STEPS = { "Sign-ups", "Invite", "Setup", "Groups", "Ready check" } -- #296; 1 and 3 (#266) are buttons, 4 when this client may edit the roster
 local SEP = " \194\183 "
 
 local function noPipes(s) return (string.gsub(tostring(s or ""), "|", "")) end
@@ -136,7 +136,7 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
     kwButton("Announce", 124, "KeywordAnnounce")
     py = py + 26
     if kwState.on then
-      d.heading('Keyword invites are ON: whisper "' .. noPipes(kwState.keyword) .. '"', py)
+      d.heading("Keyword invites are ON: whisper " .. noPipes(ns.InviteRules.KeywordQuote(kwState.keyword)), py)
       py = py + 18
     end
   end
@@ -149,18 +149,9 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
     end)
     py = py + 26
   end
-  -- #186: the promote list (a menu of checkboxes) and Re-form raid (Promote.lua, InviteReform.lua)
-  if type(ns.PromoteCandidates) == "function" and type(ns.ReformClick) == "function" then
-    local assistants
-    assistants = d.button("Assistants", 10, py, 110, function()
-      K.Menu(assistants, function(_, root)
-        root:CreateTitle("Promoted to assistant when they join")
-        for _, name in ipairs(ns.PromoteCandidates(st)) do
-          root:CreateCheckbox(noPipes(name), ns.IsPromoted, ns.TogglePromote, name)
-        end
-      end)
-    end)
-    d.button("Re-form raid", 124, py, 110, function()
+  -- #186: Re-form raid (InviteReform.lua). The promote list is ticked only in Setup's right-click menu (q217).
+  if type(ns.ReformClick) == "function" then
+    d.button("Re-form raid", 10, py, 110, function()
       local line = ns.ReformClick()
       if line then d.say(line) end
     end)
@@ -185,6 +176,10 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
   local function row(w, words, invite, marker)
     local f
     local role = roleOf(w)
+    -- #292: the Discord name of a Discord-only sign-up (unmatched, or matched to a character): its plain line carries
+    -- the Pick character button, so it is a button high and its name is narrowed to leave the button room
+    local disc = (w.nochar and w.name) or w.discord
+    if disc and words then disc = nil end -- a Whisper and Invite row has no room: change it in the sign-up list below
     if words then
       if role then d.icon(role, py + 4) end
       f = d.name(w.name, py + 6, nameW)
@@ -205,12 +200,16 @@ function ns.DrawInviteLists(P, ev, st, D, py, t)
       end
       py = py + 26
     else
-      if role then d.icon(role, py) end
-      f = d.name(w.name, py + 2, nameW)
-      py = py + 17
+      local dy = disc and 3 or 0
+      if role then d.icon(role, py + dy) end
+      f = d.name(w.name, py + 2 + dy, disc and (D.roleShown and nameW or math.max(40, D.PW - 258)) or nameW)
+      if disc then d.pick(py, disc, not w.nochar) end
+      py = py + (disc and 26 or 17)
     end
     d.colour(f, d.rowOf(D.rows or {}, w.name), w.class)
-    if w.nochar then d.noChar(f) elseif marker then d.marker(f, marker) end -- #197: a Discord-only sign-up's tag
+    -- #197: a Discord-only sign-up's tag; #292: a matched one shows its Discord name and why
+    if w.nochar then d.noChar(f) elseif w.via and w.discord then d.matched(f, w.discord, w.via, marker)
+    elseif marker then d.marker(f, marker) end
   end
   local function pick(list, test)
     local out = {}
@@ -372,11 +371,43 @@ local function build(slot)
     w.all[#w.all + 1] = b
     return b
   end
-  for i = 1, 3 do
-    local c = { num = label(T.small), title = label(T.highlightSmall), state = label(T.highlightSmall, nil, true) }
+  for i = 1, #STEPS do
+    local c = { num = label(T.small), state = label(T.highlightSmall, nil, true) }
     c.num:SetText(tostring(i))
-    c.title:SetText(STEPS[i])
-    c.state:SetWordWrap(true)
+    if i == 1 then
+      -- #296: the Sign-ups step: a click opens the Sign-ups tab
+      c.title = button("Sign-ups", function() if type(ns.ShowTab) == "function" then ns.ShowTab("signups") end end)
+    elseif i == 3 then
+      -- #266: Setup (Setup.lua): a left click sets the raid up, a right click opens its options; the summary under it
+      c.title = K.Button(w.child, STEPS[i], 80)
+      w.all[#w.all + 1] = c.title
+      c.title:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      c.title:SetScript("OnEnter", function(self)
+        M.Safe(ns.Hint, self, "Left-click: set up the raid.", "Right-click: options.")
+      end)
+      c.title:SetScript("OnLeave", function() M.Safe(ns.HideHint) end)
+      c.title:SetScript("OnClick", function(self, mouse)
+        M.Safe(function()
+          if mouse == "RightButton" then
+            if type(ns.SetupMenu) == "function" then ns.SetupMenu(self) end
+          elseif type(ns.SetupClick) == "function" then
+            hold(w, ns.SetupClick())
+          end
+        end)
+      end)
+    else
+      c.title = label(T.highlightSmall)
+      c.title:SetText(STEPS[i])
+      c.state:SetWordWrap(true)
+      if i == 4 then -- the Groups step's second action: the roster window (#302), when this client may edit the roster
+        c.edit = button("Groups", acting(w, function(now)
+          local open = ns.EditRaidRoster
+          if type(open) ~= "function" then return end
+          local done, why = open(now)
+          if not done then return why end
+        end))
+      end
+    end
     w.cells[i] = c
   end
   w.head = label(T.small)
@@ -395,10 +426,8 @@ local function build(slot)
     if type(copy) == "function" then return copy(now) end
   end))
   w.invite = button("Invite next", acting(w, function(now)
-    local click, state = ns.InviteClick, ns.InviteState
-    if type(click) ~= "function" then return end
-    local st = type(state) == "function" and state(now) or nil -- the group read again at the click
-    return click(now, nil, type(st) == "table" and st or nil)
+    local run = ns.RunInvite -- the step /gsraids invite runs too (Tools.lua)
+    if type(run) == "function" then return run(now) end
   end))
   w.lists = button("All lists", function()
     ns.SetAllLists(true)
@@ -466,7 +495,7 @@ local function statusOf(w, st)
   return #parts > 0 and table.concat(parts, SEP) or NOBODY
 end
 
--- The strip's three states (Lines): Invite, Sort groups, Ready check.
+-- The strip's five states (Lines): Sign-ups (the count), Invite, Setup (its options' summary), Groups, Ready check.
 local function stepStates(ev, st)
   local c = type(st.counts) == "table" and st.counts or {}
   local inv, sort
@@ -479,14 +508,17 @@ local function stepStates(ev, st)
     if type(kw) == "table" and kw.on == true then inv = inv .. ", keyword on" end
     local wrong = tonumber(c.wrong) or 0
     if not hasLineup(ev) then sort = "no roster linked"
-    elseif st.source ~= "roster" then sort = "source is sign-ups"
+    elseif st.source ~= "roster" then sort = "list from sign-ups"
     elseif wrong > 0 then sort = wrong .. " in the wrong group"
     else sort = "groups match the roster" end
     sort = pre .. sort
   end
   local ready = type(ns.ReadyStep) == "function" and ns.ReadyStep() or nil
   ready = type(ready) == "string" and (string.gsub(ready, "|", "||")) or "no ready check yet"
-  return { inv, sort, ready }
+  local setup = type(ns.SetupStep) == "function" and ns.SetupStep() or nil
+  setup = type(setup) == "string" and (string.gsub(setup, "|", "||")) or ""
+  local n = type(ev.signups) == "table" and #ev.signups or 0
+  return { n .. " signed up", inv, setup, sort, ready }
 end
 
 -- slot, ev, L, view -> the height drawn (0 when nothing is); (slot, nil) hides every piece and answers nothing.
@@ -552,12 +584,20 @@ function ns.DrawTonight(slot, ev, L, view)
     local BH = K.Tokens.space.buttonH
     -- the strip
     local states = stepStates(ev, st)
-    local colW = math.floor((W - 14) / 3)
+    local colW = math.floor((W - 28) / 5)
+    local mayEdit = type(ns.MayEditRoster) == "function" and ns.MayEditRoster() == true
+      and type(ns.EditRaidRoster) == "function"
     for i, c in ipairs(w.cells) do
       local x = (i - 1) * (colW + 7)
       place(c.num, x, 0, 12, 12)
-      place(c.title, x + 14, 0, colW - 14, 12)
-      place(c.state, x + 14, 13, colW - 14, 25)
+      local title = (i == 4 and mayEdit) and c.edit or c.title
+      if i == 1 or i == 3 or title == c.edit then -- a button on the top row, its one-line summary under it
+        place(title, x + 14, 0, colW - 14, BH)
+        place(c.state, x + 14, 24, colW - 14, 14)
+      else
+        place(title, x + 14, 0, colW - 14, 12)
+        place(c.state, x + 14, 13, colW - 14, 25)
+      end
       c.state:SetText(states[i])
     end
     w.status:SetText(statusOf(w, st))

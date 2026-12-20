@@ -9,7 +9,7 @@ if not ns.M then return end
 
 local M = ns.M
 local Text = ns.Text
-local DEMO_LINE = "demo: nothing happens here (demo data)" -- Tools.lua's line
+local DEMO_LINE = ns.Text.DEMO
 local NOT_LEADER = "Lead the group to re-form the raid."
 local NOBODY = "Nobody else is in the group: nothing to re-form."
 local RUNNING = "A re-form is already running."
@@ -52,7 +52,8 @@ function ns.ReformClick()
   if why then return why end
   local names, none = others()
   if not names then return none end
-  ns.ReformAsk("Disband the group and invite its " .. #names .. " other members again? Everyone leaves the group,"
+  local rest = #names == 1 and "1 other member" or (#names .. " other members")
+  ns.ReformAsk("Disband the group and invite its " .. rest .. " again? Everyone leaves the group,"
     .. " inside an instance too.", function() M.Safe(ns.ReformRun) end)
   return nil
 end

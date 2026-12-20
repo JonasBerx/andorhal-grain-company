@@ -13,6 +13,7 @@ Rules.lua
 PullRules.lua
 AttendanceRules.lua
 ReadyData.lua
+ReadyReagents.lua
 ReadyRules.lua
 RosterRules.lua
 WishRules.lua
@@ -23,6 +24,7 @@ NotesCodec.lua
 NotesRules.lua
 InviteRules.lua
 InspectRules.lua
+SignupText.lua
 Store.lua
 Pulls.lua
 Ready.lua
@@ -46,6 +48,7 @@ PullsView.lua
 AttendanceView.lua
 ReadyView.lua
 GroupsView.lua
+RosterWindow.lua
 RosterEdit.lua
 WishCard.lua
 WishTip.lua
@@ -58,9 +61,14 @@ JobCard.lua
 InvitesView.lua
 InspectView.lua
 Paste.lua
+NewRaid.lua
 Tools.lua
 TimerRules.lua
 Timer.lua
 Promote.lua
+Names.lua
+Setup.lua
 InviteReform.lua
+PullTimer.lua
+MarkerBar.lua
 Search.lua

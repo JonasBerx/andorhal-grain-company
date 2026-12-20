@@ -453,12 +453,31 @@ end
 -- The Groups tab (D13): view (the fifth parameter) is the page's view, passed by the caller and not read here. ev nil, or an ev with no lineup, hides the pane and the invites box and returns before L is
 -- read. Else the lineup, then the invites box under it to the card's bottom limit, filled by ns.DrawInvites(box, ev)
 -- when that is a function; without it the box hides and nothing else moves.
+-- Who sees the Roster tab with no roster (#302): a leader who is not an officer (on any raid), and an officer on a raid with
+-- no team, which is a 40-player raid whose roster the website sends no groups for; the page's Edit roster (RaidView.lua)
+-- starts one there. RosterEdit.lua is later in the TOC: looked up at call time.
+local function startsRoster(ev)
+  local may = ns.MayEditRoster
+  if type(may) ~= "function" or not may() then return false end
+  if not ns.IsOfficer(ns.MyKey()) then return true end
+  return ev.team == nil or ev.team == ""
+end
+
 function ns.DrawGroups(card, ev, L, top, view)
   local V = rawget(card, "groupsView")
+  if V and V.none then V.none:Hide() end
   if type(ev) ~= "table" or ev.lineup == nil then
     if V then
       V.pane:Hide()
       if V.box then V.box:Hide() end
+    end
+    if type(ev) == "table" and startsRoster(ev) then
+      V = V or build(card)
+      V.none = V.none or ns.Label(card.body, T.small)
+      V.none:SetText("No roster for this raid yet. Edit roster starts an empty one of 40.")
+      color(V.none, ns.GREY)
+      at(V.none, 12, -(top or 0))
+      V.none:Show()
     end
     return
   end
@@ -481,7 +500,8 @@ function ns.DrawGroups(card, ev, L, top, view)
 end
 
 function ns.ShowGroups(ev)
-  return type(ev) == "table" and ev.lineup ~= nil
+  if type(ev) ~= "table" then return false end
+  return ev.lineup ~= nil or startsRoster(ev) -- the tab shows where a roster can be started
 end
 
 -- "You tonight" (D16): raw text, RaidView escapes it.

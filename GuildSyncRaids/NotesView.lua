@@ -46,7 +46,7 @@ local SB = 22 -- the scrollbar's room on the right (ns.ScrollArea)
 local BTN_H, GAP = 24, 4
 local HOLDERS = 5
 local SAFE_WHY = "That did not work; see /gsync errors."
-local WHY = { demo = "Demo: nothing is saved or sent.",
+local WHY = { demo = ns.Text.DEMO,
   time = "No server time yet. Try again." }
 local BOSS_GONE, RAID_GONE = "That boss is gone.", "That raid is gone."
 local CALLING = "Calling a boss shows it to every raider with the addon and opens their job card when they hold a job"
@@ -735,6 +735,24 @@ local function callClick(P, ev, boss)
       end } })
     end
   end
+end
+
+-- #295 /gsraids next: Call this boss for the boss after the one called last this night (the first when none is, or
+-- when the called one is not in these notes), through ns.NotesCall: its sent line or its refusal. The older-copy
+-- question is the button's: the word says the refusal.
+function ns.RunNext(ev)
+  local notesFor, call = fnOf("NotesFor"), fnOf("NotesCall")
+  local raid = notesFor and notesFor(ev)
+  local bosses = type(raid) == "table" and type(raid.bosses) == "table" and raid.bosses or {}
+  if not call or #bosses == 0 then return ns.Text.NO_NOTES end
+  local last, at = calledBoss(ev), 0
+  for i, b in ipairs(bosses) do
+    if tostring(b.id) == last then at = i end
+  end
+  local boss = bosses[at + 1]
+  if not boss then return "No boss is left to call: every boss of " .. esc(raid.name) .. " was called." end
+  local _, text = call(ev, boss.id)
+  return type(text) == "string" and esc(text) or "The call was not sent."
 end
 
 -- The boss note at (x, -y), w wide, wrapping; answers y below it.

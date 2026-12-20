@@ -158,6 +158,7 @@ end
 
 -- The status pill's words (escaped) and tone for meKey on ev; short for the list rows.
 function ns.StatusPill(ev, meKey, short)
+  if ev.inGame then return "in game", "grey" end
   local st = Rules.Status(ev, meKey)
   if st.state == "arriving" then return short and "arriving" or "sign-ups arriving", "gold" end
   if st.state ~= "signed" then return "not signed up", "grey" end
@@ -244,6 +245,7 @@ function ns.ShowCard(name)
 end
 
 function ns.Select(key)
+  ns.PageState.landed = true -- a pick made by hand ends the landing for this open
   ns.PageState.chosen, ns.PageState.pasting, ns.PageState.card = key, false, nil
   if ui then ns.RefreshPage(ui.page) end
 end
@@ -251,6 +253,7 @@ end
 -- The chosen raid's tab (RaidView.lua's keys: "signups", "groups", "tonight", "notes", "loot", "pulls"), then a redraw.
 -- A key that is not shown on the chosen raid draws as Sign-ups, as a click would.
 function ns.ShowTab(key)
+  ns.PageState.landed = true -- a tab chosen by hand (before the roster was read too) ends the landing for this open
   ns.PageState.tab = key
   if ui then ns.RefreshPage(ui.page) end
 end
@@ -352,17 +355,19 @@ function ns.BuildPage(page)
   ui.discord:SetPoint("TOPLEFT", 2, -18)
   ui.discord:SetTextColor(ns.GREY[1], ns.GREY[2], ns.GREY[3])
   ui.discord:SetText(DISCORD)
-  ui.load = K.Button(page, "Load raid data", 130)
-  ui.load:SetPoint("TOPRIGHT", -2, 0)
-  ui.load:SetScript("OnClick", function() M.Safe(ns.StartPaste) end)
+  -- Manage (#296): Load raid data, All notes, Attendance and New roster as entries of one menu, built at the click from
+  -- the entries RefreshPage found for this player (ui.entries); the button shows only while there is one.
+  ui.manage = K.Button(page, "Manage", 90)
+  ui.manage:SetPoint("TOPRIGHT", -2, 0)
+  ui.manage:SetScript("OnClick", function(self)
+    M.Safe(K.Menu, self, function(_, root)
+      for _, e in ipairs(ui.entries or {}) do root:CreateButton(e[1], function() M.Safe(e[2]) end) end
+    end)
+  end)
   -- The owner cards' buttons, shown by RefreshPage only while their ns.Cards entry exists.
   ui.cards = {}
   ui.wish = K.Button(page, "My BiS list", 110)
   ui.wish:SetScript("OnClick", function() M.Safe(toggle, "wish") end)
-  ui.notes = K.Button(page, "All notes", 110)
-  ui.notes:SetScript("OnClick", function() M.Safe(toggle, "notes") end)
-  ui.attendance = K.Button(page, "Attendance", 100)
-  ui.attendance:SetScript("OnClick", function() M.Safe(toggle, "attendance") end)
   ui.inspect = K.Button(page, "Inspect", 90)
   ui.inspect:SetScript("OnClick", function() M.Safe(toggle, "inspect") end)
   ui.waiting = ns.Label(page, T.disable)
@@ -372,6 +377,9 @@ function ns.BuildPage(page)
   if ns.BuildList then ns.BuildList(ui.listCard) end
   if ns.BuildView then ns.BuildView(ui.viewCard) end
   if ns.BuildPaste then ns.BuildPaste(ui.pasteCard) end
+  if type(page.HookScript) == "function" then -- the next open lands on Tonight again (ns.LandTonight, RaidView.lua)
+    page:HookScript("OnHide", function() ns.PageState.landed = false end)
+  end
   page:SetScript("OnSizeChanged", function(_, w, h) M.Safe(applyLayout, w, h) end)
   applyLayout(nil, nil)
 end
@@ -405,6 +413,11 @@ function ns.RefreshPage(page)
   local rows, partial, _, known = ns.Roster()
   local me = ns.MyKey()
   local S = ns.PageState
+  -- Once per open, when the roster is ready: the maker of tonight's raid or the group's leader lands on its Tonight tab.
+  if not S.landed and known and not partial then
+    S.landed = true
+    if type(ns.LandTonight) == "function" then M.Safe(ns.LandTonight) end
+  end
   if S.pasting and not ns.IsOfficer(me) then S.pasting = false end
   local chosen
   for _, x in ipairs(view.events) do if x.key == S.chosen then chosen = x end end
@@ -421,34 +434,61 @@ function ns.RefreshPage(page)
   -- The header buttons from the right: Load raid data (fixed at TOPRIGHT -2, 0), Attendance, Inspect, All notes,
   -- My BiS list, 6 px apart. Inspect shows for the leader, an assistant or an officer (ns.MayEdit) once the roster is
   -- ready.
-  local loadOn = (ready and officer) and true or false
-  local prev = loadOn and ui.load or nil
+  local entries = {}
+  if ready and officer then entries[#entries + 1] = { "Load raid data", ns.StartPaste } end
+  if ready and officer and ns.Cards.notes then entries[#entries + 1] = { "All notes", function() toggle("notes") end } end
+  if ready and officer and ns.Cards.attendance then
+    entries[#entries + 1] = { "Attendance", function() toggle("attendance") end }
+  end
+  local mayEdit = officer -- an officer or a leader (#302)
+  if type(ns.MayEditRoster) == "function" then mayEdit = ns.MayEditRoster() == true end
+  if mayEdit and type(ns.OpenRoster) == "function" then
+    entries[#entries + 1] = { "New roster", function()
+      local okOpen, why = ns.OpenRoster("new")
+      if not okOpen and why then ns.Say("Raids: " .. tostring(why)) end
+    end }
+  end
+  ui.entries = entries
+  local loadOn = #entries > 0
+  local prev = loadOn and ui.manage or nil
   local left
-  for _, b in ipairs({ { ui.attendance, ready and officer and ns.Cards.attendance },
-    { ui.inspect, ready and ns.Cards.inspect and ns.MayEdit() },
-    { ui.notes, ready and officer and ns.Cards.notes }, { ui.wish, ready and ns.Cards.wish } }) do
+  local used = loadOn and 2 + ui.manage:GetWidth() or -4 -- the buttons' room from the right edge, gaps included
+  for _, b in ipairs({ { ui.inspect, ready and ns.Cards.inspect and ns.MayEdit() }, { ui.wish, ready and ns.Cards.wish } }) do
     local on = b[2] and true or false
     b[1]:SetShown(on)
     if on then
       b[1]:ClearAllPoints()
       if prev then b[1]:SetPoint("TOPRIGHT", prev, "TOPLEFT", -6, 0) else b[1]:SetPoint("TOPRIGHT", -2, 0) end
       prev, left = b[1], b[1]
+      used = used + 6 + b[1]:GetWidth()
     end
   end
   ui.waiting:SetShown(not ready)
   -- The age line ends before the leftmost card button while one shows; else before the waiting line while it shows
-  -- (f4773), else before the Load button's room.
+  -- (f4773), else before the Load button's room. Longer than the room left of the card buttons (an officer's row of
+  -- them), it takes the second row and the Discord sentence gives it up (#137).
   ui.age:ClearAllPoints()
   ui.age:SetPoint("TOPLEFT", 2, 0)
+  drawAge(view, rows, t) -- before the right point, so the width read is the text's own
+  local second = false
   if left then
+    local textW = ui.age.GetUnboundedStringWidth and ui.age:GetUnboundedStringWidth() or ui.age:GetStringWidth()
+    second = (tonumber(textW) or 0) > ui.layout.wideW - used - 10
+  end
+  if second then
+    ui.age:ClearAllPoints()
+    ui.age:SetPoint("TOPLEFT", 2, -24)
+    ui.age:SetPoint("TOPRIGHT", page, "TOPRIGHT", -2, -24)
+  elseif left then
     ui.age:SetPoint("TOPRIGHT", left, "TOPLEFT", -8, 0)
   elseif ready then
     ui.age:SetPoint("TOPRIGHT", page, "TOPRIGHT", -140, 0)
   else
     ui.age:SetPoint("TOPRIGHT", ui.waiting, "TOPLEFT", -8, 4)
   end
-  ui.load:SetShown(loadOn)
-  drawAge(view, rows, t)
+  ui.age:SetWordWrap(not second) -- the second row ends where the cards start: one line only
+  ui.discord:SetShown(not second)
+  ui.manage:SetShown(loadOn)
   -- The cards' contents, each looked up at call time (nil: the card stays empty).
   if ns.DrawList then ns.DrawList(ui.listCard, view, rows, t, ui.layout) end
   -- A shown owner card hides the view, the paste card and every other host card. While it wants the page's width

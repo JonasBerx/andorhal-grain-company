@@ -7,6 +7,8 @@ if not ns.M then return end
 -- auras (d341); a leader or assistant also reads the raid's unit auras at the check and at Ask again (ns.ReadyScan,
 -- #178, d170), sending nothing. Nothing from READY_CHECK's args is read: its initiator is secret in chat lockdown.
 -- While /gsync demo is on nothing is read and the state does not change. Never says anything in chat.
+-- The raid check (#267): beside the report each raider sends a C with this addon's version, the lowest durability of
+-- what they wear and their class's raid reagent count (ReadyReagents.lua); the leader keeps it in state.checks.
 
 local M = ns.M
 local Plain = GuildSync.Compat.Plain
@@ -108,10 +110,48 @@ function ns.ReadOwn()
   return nil, "incomplete"
 end
 
--- Reads and keeps the result (a failed read keeps no read), with its time and what asked for it.
+local SLOTS = 19 -- equipped slots 1-19 (head to tabard)
+local DEV = "0.0.0-dev" -- a TOC Version that is not X.Y.Z (a dev build), as the hub shows it
+
+-- The own raid check (#267): { version, dur, reag }. version: this addon's TOC Version; dur: the lowest
+-- floor(current * 100 / max) over the worn items that have durability, nil when none has; reag: the sum of the class's
+-- raid reagents in the bags (ReadyReagents.lua), nil for a class with none. dur is held to 0-100 and reag to REAGMAX,
+-- so one odd answer never makes the whole check unreadable. nil in combat or in demo (nothing is read).
+function ns.ReadCheck()
+  if M.Demo() or call("InCombatLockdown") ~= false then return nil end
+  local v = Plain(call("C_AddOns.GetAddOnMetadata", "GuildSyncRaids", "Version"))
+  if type(v) ~= "string" or not string.match(v, "^%d+%.%d+%.%d+$") then v = DEV end
+  local low
+  for slot = 1, SLOTS do
+    local good, cur, max = Try("GetInventoryItemDurability", slot)
+    cur, max = Plain(cur), Plain(max)
+    if good and type(cur) == "number" and type(max) == "number" and max > 0 then
+      local pct = math.max(0, math.min(100, math.floor(cur * 100 / max)))
+      if not low or pct < low then low = pct end
+    end
+  end
+  local _, class = call("UnitClass", "player")
+  class = Plain(class)
+  local list = type(class) == "string" and ns.ReadyReagents and ns.ReadyReagents[class] or nil
+  local reag
+  if type(list) == "table" then
+    reag = 0
+    for _, id in ipairs(list) do
+      local good, n = Try("C_Item.GetItemCount", id)
+      n = Plain(n)
+      if good and type(n) == "number" and n > 0 then reag = reag + math.floor(n) end
+    end
+    reag = math.min(reag, ns.ReadyRules.REAGMAX)
+  end
+  return { version = v, dur = low, reag = reag }
+end
+
+-- Reads and keeps the result (a failed read keeps no read), with its time and what asked for it, and the own raid
+-- check (#267).
 local function take(by)
   local read, why = ns.ReadOwn()
   state.own, state.why, state.ownBy, state.ownAt = read, why, by, now()
+  state.ownCheck = ns.ReadCheck()
   return read, why
 end
 
@@ -214,6 +254,17 @@ local function report(read, at, leader)
   return why
 end
 
+-- The own raid check as a C for leader at time at (#267), sent before the report so a leader rarely holds the report
+-- alone; sets lastAnswer when it goes (the ask hold).
+local function sendCheck(at, leader)
+  local c = state.ownCheck
+  if type(c) ~= "table" then return "no check" end
+  local why = send({ t = "C", key = ns.MyKey(), at = at, leader = leader, version = c.version, dur = c.dur,
+    reag = c.reag }, "own")
+  if not why then lastAnswer = at end
+  return why
+end
+
 -- A new check (READY_CHECK, Ask again): the leader recorded now, the counts and the raid scan from zero.
 local function newCheck()
   state.checkLeader, state.leaderName = leaderKey()
@@ -305,6 +356,19 @@ local function onReport(msg)
   refreshSoon()
 end
 
+-- C (#267): kept by the report's rules (a raid, the recorded leader, from checkAt - SINCE, at most 300 s ahead), the
+-- newest per member; never counted in heard or in the drops (those stay the report's).
+local function onCheck(msg)
+  if not inRaid() then return end
+  local t = now()
+  if type(t) ~= "number" or msg.at > t + 300 or msg.leader ~= state.checkLeader then return end
+  if type(state.checkAt) ~= "number" or msg.at < state.checkAt - ns.ReadyRules.SINCE then return end
+  state.checks = state.checks or {}
+  local old = state.checks[msg.key]
+  if not old or msg.at >= old.at then state.checks[msg.key] = msg end
+  refreshSoon()
+end
+
 -- A: answered once with a fresh read, in a raid, out of combat, when the asker leads this raid, at most once per
 -- ASKHOLD. The sender rule is Group.lua's ns.LeadsMyRaid, looked up at call time (it loads after this file); with
 -- none, the asker does not lead (o83).
@@ -314,7 +378,9 @@ local function onAsk(_, from)
   local t = now()
   if type(t) ~= "number" or (lastAnswer and t - lastAnswer < ns.ReadyRules.ASKHOLD) then return end
   local read = take("ready")
-  if read then report(read, t, leaderKey()) end
+  local leader = leaderKey()
+  sendCheck(t, leader)
+  if read then report(read, t, leader) end
 end
 
 -- Ask again (leader or assistant): re-records the leader and askAt (and checkAt from it when no check was seen,
@@ -342,11 +408,12 @@ function ns.OnReadyEvent(event)
     newCheck()
     readRoster()
     local read = take("ready")
+    if type(state.checkAt) == "number" then sendCheck(state.checkAt, state.checkLeader) end
     if read and type(state.checkAt) == "number" then report(read, state.checkAt, state.checkLeader) end
     if state.role == "leader" then M.Safe(ns.ReadyScan) end
   elseif event == "GROUP_ROSTER_UPDATE" then
-    if not inRaid() then -- left the raid: its roster, reports and scan go
-      state.roster, state.reports, state.scans, state.scanWhy = nil, nil, nil, nil
+    if not inRaid() then -- left the raid: its roster, reports, checks and scan go
+      state.roster, state.reports, state.scans, state.scanWhy, state.checks = nil, nil, nil, nil, nil
       return
     end
     if rosterDirty then return end
@@ -358,12 +425,14 @@ function ns.OnReadyEvent(event)
   end
 end
 
--- A copy of the state, for the Ready tab and the tests, with the table's rows and dropped.roster.
+-- A copy of the state, for the Ready tab and the tests, with the table's rows, dropped.roster and mine (this addon's
+-- version, what the raid check's version column compares against, #267).
 function ns.ReadyState()
   local out = copy(state)
   local rows, lost = ns.ReadyRules.Table(state.roster, state.reports, state.checkAt, state.checkLeader,
-    { read = state.own }, Plain(call("UnitGUID", "player")), state.scans)
+    { read = state.own, check = state.ownCheck }, Plain(call("UnitGUID", "player")), state.scans, state.checks)
   out.rows, out.dropped.roster = copy(rows), lost
+  out.mine = state.ownCheck and state.ownCheck.version or nil
   return out
 end
 
@@ -428,6 +497,7 @@ function pull.subject(msg, t)
   if type(msg) ~= "table" then return nil end
   if msg.t == "Y" then return msg.key, msg.at end
   if msg.t == "A" then return "ask", msg.at end
+  if msg.t == "C" then return msg.key, msg.at end
   local e = entryOf(msg.t)
   if type(e) ~= "table" or type(e.subject) ~= "function" then return nil end
   local subject, version = e.subject(msg, t)
@@ -438,15 +508,15 @@ function pull.stillWanted() return false end
 
 local okDomain, whyDomain = M.Comm.Register({ id = ID, prefix = "GSync", audience = "guild", owner = "self",
   maxChunks = ns.ReadyRules.DOMAINCHUNKS,
-  kinds = { Y = { rule = "put" }, A = { rule = "action" }, O = { rule = "action" }, W = { rule = "action" },
+  kinds = { Y = { rule = "put" }, C = { rule = "put" }, A = { rule = "action" }, O = { rule = "action" }, W = { rule = "action" },
     B = { rule = "action" }, L = { rule = "action" }, T = { rule = "action" }, I = { rule = "action" } },
   actions = { A = { actor = "sender", field = "by" }, O = { actor = "sender", field = "by" },
     W = { actor = "sender", field = "by" }, B = { actor = "sender", field = "by" },
     L = { actor = "sender", field = "by" }, T = { actor = "sender", field = "by" }, I = { actor = "sender", field = "by" } },
-  -- f2: Y and A stay at MAXCHUNKS on receive, refused "limited" at the first chunk, before assembly
+  -- f2: Y, A and C stay at MAXCHUNKS on receive, refused "limited" at the first chunk, before assembly
   limit = function(_, kind, _, _, n) return ns.ReadyRules.Within(kind, n) end,
   unpack = unpackDomain,
-  handle = { Y = onReport, A = onAsk, O = routedHandle("O"), W = routedHandle("W"), B = routedHandle("B"),
+  handle = { Y = onReport, C = onCheck, A = onAsk, O = routedHandle("O"), W = routedHandle("W"), B = routedHandle("B"),
     L = routedHandle("L"), T = routedHandle("T"), I = routedHandle("I") } })
 if okDomain then okDomain, whyDomain = M.Sync.Pull(ID, pull) end
 if not okDomain then state.domainWhy = tostring(whyDomain) end

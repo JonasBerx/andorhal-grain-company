@@ -22,20 +22,14 @@ function ns.BuildList(card)
   L.scroll:SetPoint("TOPLEFT", 4, -24)
   L.scroll:SetPoint("BOTTOMRIGHT", -SB, 24)
   L.rosterRows = {}
-  -- "New roster" in the free strip under the scroll, shown in DrawList for an officer only; RosterEdit.lua
-  -- (ns.OpenRoster) is looked up at the click.
-  L.newRoster = K.Button(card.body, "New roster", 100, function()
+  -- "New raid" (everyone; NewRaid.lua's ns.OpenNewRaid, looked up at the click) in the free strip under the scroll.
+  -- New roster is an entry of the header's Manage menu (Page.lua, #296).
+  L.newRaid = K.Button(card.body, "New raid", 100, function()
     M.Safe(function()
-      local open = ns.OpenRoster
-      if type(open) ~= "function" then return end
-      local okOpen, why = open("new")
-      if not okOpen and why then ns.Say("Raids: " .. tostring(why)) end
+      if type(ns.OpenNewRaid) == "function" then ns.OpenNewRaid() end
     end)
   end)
-  if L.newRoster then
-    L.newRoster:SetPoint("BOTTOMLEFT", 6, 1)
-    L.newRoster:Hide()
-  end
+  if L.newRaid then L.newRaid:SetPoint("BOTTOMLEFT", 6, 1) end
   card.list = L
 end
 
@@ -139,7 +133,11 @@ local function drawRow(b, ev, me, layout, rw)
   b.counts:ClearAllPoints()
   b.counts:SetPoint("TOPLEFT", tx, -38)
   local c = ev.counts or {}
-  b.counts:SetText(string.format("T %d H %d M %d R %d", c.T or 0, c.H or 0, c.M or 0, c.R or 0))
+  if ev.inGame then
+    b.counts:SetText("made by " .. esc(ev.maker))
+  else
+    b.counts:SetText(string.format("T %d H %d M %d R %d", c.T or 0, c.H or 0, c.M or 0, c.R or 0))
+  end
   K.SetPill(b.pill, ns.StatusPill(ev, me, true))
   -- The counts end 6 px before the pill (f4765), which sits at the row's right edge - 8.
   local pillW = b.pill and tonumber(b.pill:GetWidth()) or 0
@@ -174,8 +172,9 @@ function ns.DrawList(card, view, rows, t, layout)
   -- The Rosters block: in demo, with a roster held, or for an officer with a draft. Held rosters first, then
   -- the officer's drafts (ns.RosterDrafts, RosterEdit.lua, read only; missing means no drafts).
   local officer = ns.IsOfficer(me) and true or false
+  local mayEdit = type(ns.MayEditRoster) == "function" and ns.MayEditRoster() or officer -- an officer or a leader (#302)
   local drafts = {}
-  if officer and type(ns.RosterDrafts) == "function" then
+  if mayEdit and type(ns.RosterDrafts) == "function" then
     local list = ns.RosterDrafts()
     if type(list) == "table" then drafts = list end
   end
@@ -211,6 +210,6 @@ function ns.DrawList(card, view, rows, t, layout)
   for i = nRow + 1, #L.rows do L.rows[i]:Hide() end
   for i = nRoster + 1, #L.rosterRows do L.rosterRows[i]:Hide() end
   for i = nHead + 1, #L.heads do L.heads[i]:Hide() end
-  if L.newRoster then L.newRoster:SetShown(officer and type(ns.OpenRoster) == "function") end
+  if L.newRaid then L.newRaid:SetShown(type(ns.OpenNewRaid) == "function") end
   L.content:SetHeight(math.max(10, y))
 end

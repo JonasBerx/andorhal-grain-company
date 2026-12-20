@@ -409,24 +409,29 @@ end
 function R.Counters(store, session)
   local list = type(store) == "table" and type(store.list) == "table" and store.list or {}
   session = type(session) == "table" and session or {}
-  return string.format("%d loot records (at most %d, %d days); this session: %d recorded, %d kept, %d refused",
-    #list, R.CAP, R.KEEP / 86400, session.recorded or 0, session.kept or 0, session.refused or 0)
+  return string.format("%d loot %s (at most %d, %d days); this session: %d recorded, %d kept, %d refused",
+    #list, #list == 1 and "record" or "records", R.CAP, R.KEEP / 86400, session.recorded or 0, session.kept or 0, session.refused or 0)
+end
+
+-- "1 line", "2 lines": a count of the counters' sentences.
+local function count(n, word)
+  n = tonumber(n) or 0
+  return n .. " " .. word .. (n == 1 and "" or "s")
 end
 
 -- The listener's sentence for the counters line.
 function R.ListenLine(on, c)
   c = type(c) == "table" and c or {}
-  return string.format("listener %s: %d lines seen, %d records made, %d lines hidden, %d lines skipped",
-    on and "on" or "off", tonumber(c.seen) or 0, tonumber(c.made) or 0, tonumber(c.hidden) or 0,
-    tonumber(c.skipped) or 0)
+  return string.format("listener %s: %s seen, %s made, %s hidden, %s skipped", on and "on" or "off",
+    count(c.seen, "line"), count(c.made, "record"), count(c.hidden, "line"), count(c.skipped, "line"))
 end
 
 -- The loot history's sentence for the counters line.
 function R.HistoryLine(on, c)
   c = type(c) == "table" and c or {}
-  return string.format("history %s: %d drop events, %d drops read, %d records made, %d completed, %d hidden, %d waiting",
-    on and "on" or "off", tonumber(c.events) or 0, tonumber(c.read) or 0, tonumber(c.made) or 0,
-    tonumber(c.completed) or 0, tonumber(c.hidden) or 0, tonumber(c.waiting) or 0)
+  return string.format("history %s: %s, %s read, %s made, %d completed, %d hidden, %d waiting", on and "on" or "off",
+    count(c.events, "drop event"), count(c.read, "drop"), count(c.made, "record"), tonumber(c.completed) or 0,
+    tonumber(c.hidden) or 0, tonumber(c.waiting) or 0)
 end
 
 -- ---------- the game's loot history ----------
@@ -944,4 +949,87 @@ function R.Marks(list, keyFn)
     end
   end
   return out
+end
+
+-- ---------- per-team item count (#220) ----------
+-- A 40-player raid is two teams raiding together; the loot window shows how many items each took tonight. The count
+-- is only shown: it never changes a roll, an order or an award.
+
+local RAIDER = { primary = true, late = true }
+
+-- done: the night's award records ({ who, how }); signups: the raid's sign-ups ({ character, kind }); teams: the pasted
+-- team lists by name ({ name, colour, active, bench } as Rules.View holds them); keyFn: the name key; home: the raid's
+-- own team name. A raider's team is the first team whose list holds the name's key (home first, then slot order, then
+-- name). Teams among the raiders: those a primary or late sign-up is on, or that took an item. -> nil with fewer than
+-- two, else { { name, colour, n } ..., none = items that went to a winner on no list } in slot order. Bank and
+-- disenchant awards count for nobody.
+function R.TeamCount(done, signups, teams, keyFn, home)
+  if type(done) ~= "table" or type(signups) ~= "table" or type(teams) ~= "table" or type(keyFn) ~= "function" then
+    return nil
+  end
+  local order = {}
+  for _, t in pairs(teams) do
+    if type(t) == "table" and type(t.name) == "string" then order[#order + 1] = t end
+  end
+  table.sort(order, function(a, b)
+    local x, y = tonumber(a.colour) or math.huge, tonumber(b.colour) or math.huge
+    if x ~= y then return x < y end
+    return a.name < b.name
+  end)
+  local seek = {}
+  for _, t in ipairs(order) do if t.name == home then seek[1] = t end end
+  for _, t in ipairs(order) do if t.name ~= home then seek[#seek + 1] = t end end
+  local of = {}
+  for _, t in ipairs(seek) do
+    for _, list in ipairs({ type(t.active) == "table" and t.active or {}, type(t.bench) == "table" and t.bench or {} }) do
+      for _, name in ipairs(list) do
+        local k = type(name) == "string" and keyFn(name) or nil
+        if k and of[k] == nil then of[k] = t end
+      end
+    end
+  end
+  local function teamOf(name)
+    local k = type(name) == "string" and keyFn(name) or nil
+    return k and of[k] or nil
+  end
+  local among, tally, none = {}, {}, 0
+  for _, s in ipairs(signups) do
+    local t = type(s) == "table" and RAIDER[s.kind] and teamOf(s.character) or nil
+    if t then among[t] = true end
+  end
+  for _, rec in ipairs(done) do
+    if type(rec) == "table" and rec.how ~= "bank" and rec.how ~= "de" and type(rec.who) == "string" then
+      local t = teamOf(rec.who)
+      if t then
+        among[t] = true
+        tally[t] = (tally[t] or 0) + 1
+      else
+        none = none + 1
+      end
+    end
+  end
+  local out = { none = none }
+  for _, t in ipairs(order) do
+    if among[t] then out[#out + 1] = { name = t.name, colour = tonumber(t.colour), n = tally[t] or 0 } end
+  end
+  if #out < 2 then return nil end
+  return out
+end
+
+-- The window's line for a TeamCount answer: "Items tonight: Team A 4, Team B 3", each team in its slot's colour
+-- (slots[colour] = { r, g, b }, 0..1), "no team <n>" only when items went there; nil for no answer. esc cleans a name.
+function R.TeamLine(res, slots, esc)
+  if type(res) ~= "table" then return nil end
+  local parts = {}
+  for _, t in ipairs(res) do
+    local s = esc(t.name) .. " " .. t.n
+    local c = type(slots) == "table" and t.colour and slots[t.colour] or nil
+    if type(c) == "table" then
+      local function byte(v) return math.floor(math.max(0, math.min(1, v or 1)) * 255 + 0.5) end
+      s = string.format("|cff%02x%02x%02x%s|r", byte(c[1]), byte(c[2]), byte(c[3]), s)
+    end
+    parts[#parts + 1] = s
+  end
+  if (res.none or 0) > 0 then parts[#parts + 1] = "no team " .. res.none end
+  return "Items tonight: " .. table.concat(parts, ", ")
 end

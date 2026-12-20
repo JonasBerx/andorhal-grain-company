@@ -16,7 +16,6 @@ local RC = ns.RiskCore
 local floor = math.floor
 
 local DAY = 86400
-local MAX_LEVEL = 10
 local CAPSTONE_HOURS = 24
 local GUARANTEED_LEVEL = 3
 local KINDS = { "Raid", "Scout", "Rite" }
@@ -128,8 +127,9 @@ local function setOf(list)
   return set
 end
 
+-- ns.FollowerData (Data.lua) is read at call time: the cap is its MAX_LEVEL.
 local function personalFits(row)
-  return type(row) == "table" and whole(row.level, 1, MAX_LEVEL) and whole(row.danger, 1, 4)
+  return type(row) == "table" and whole(row.level, 1, ns.FollowerData.MAX_LEVEL) and whole(row.danger, 1, 4)
     and ns.Regions.IsOpen(row.region)
 end
 

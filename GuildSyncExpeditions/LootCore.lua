@@ -4,7 +4,7 @@
 --   LC.Rate(reward, danger, capstone, traitPct, hours) -> per mille; 0 for an unknown reward, danger or length
 --   LC.Drops(p, stream) -> n                           LC.PickSlot(keys, held, stream) -> key
 --   LC.IsSetBlue(stream) -> bool                       LC.PctFor(reward, traits, pct) -> 100 | 125 | 150, then pct more
---   LC.Tier(level) -> 1 | 2                            LC.XP(hours, danger, band, level, rowLevel, pct) -> n
+--   LC.Tier(level) -> 1 | 2 | 3                        LC.XP(hours, danger, band, level, rowLevel, pct) -> n
 --   LC.Grain(hours, danger, greedy, pct) -> n          LC.Salvage(hours, band, pct) -> n
 --   LC.PickSupply(danger, stream) -> id                LC.RecruitSpec(stream, rowLevel) -> spec
 --   LC.Plus(n, pct) -> n                               n with pct percent more, rounded down
@@ -21,7 +21,7 @@ ns.LootCore = LC
 local floor = math.floor
 
 local CAPSTONE_COLUMN = 5
-local T1_TOP_LEVEL = 5
+local T1_TOP_LEVEL, T2_TOP_LEVEL = 5, 10
 local SET_BLUE_PCT = 40
 local GREEDY_PCT = 125
 local WEIGHT_EMPTY, WEIGHT_HELD = 3, 2
@@ -106,7 +106,8 @@ function LC.PctFor(reward, traits, pct)
 end
 
 function LC.Tier(level)
-  return level <= T1_TOP_LEVEL and 1 or 2
+  if level <= T1_TOP_LEVEL then return 1 end
+  return level <= T2_TOP_LEVEL and 2 or 3
 end
 
 -- The talent's pct goes on last, after a failure's half and the over-level half.

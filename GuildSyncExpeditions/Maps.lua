@@ -20,9 +20,9 @@ local function maps() return ns.Part("maps", fresh, soundMap) end
 
 -- The asked tier when it is one, else the tier of the levels the region starts at.
 local function tierOf(region, tier)
-  if tier == 1 or tier == 2 then return tier end
+  if ns.GearCore.WearLevel(tier) then return tier end
   for _, r in ipairs(ns.Regions.LIST) do
-    if r.id == region then return r.lo <= 5 and 1 or 2 end
+    if r.id == region then return ns.LootCore.Tier(r.lo) end
   end
   return nil
 end
@@ -38,7 +38,7 @@ function ns.GrantMap(region, tier)
   local t = tierOf(region, tier)
   local added, why = ns.AddStack("salvage", t, DUPLICATE_SALVAGE)
   if why == "full" then
-    local salvage = ns.W.Name[t == 1 and "Rusted salvage" or "Iron salvage"]
+    local salvage = ns.W.Name[ns.GearCore.SCRAP[t]]
     ns.Say(ns.W.Name["Company bag"] .. " is full: " .. DUPLICATE_SALVAGE .. " " .. salvage .. " are lost.")
   end
   return added, why

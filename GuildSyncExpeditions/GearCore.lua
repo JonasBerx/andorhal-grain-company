@@ -1,7 +1,8 @@
 -- GuildSyncExpeditions GearCore.lua: ns.GearCore, the pure gear numbers (0.19 plan, Seams 9).
 -- Pure: string, table and math only, no globals, no game calls. Loads after GearData.lua.
 --   GC.Value(piece) -> n                               GC.KitScore({ [slot] = piece }) -> n
---   GC.WearLevel(tier) -> 1 | 6 | nil                  GC.SalvageOf(q) -> 1 | 2 | nil
+--   GC.WearLevel(tier) -> 1 | 6 | 11 | nil             GC.SalvageOf(q) -> 1 | 2 | 4 | nil
+--   GC.SCRAP: the salvage names by tier, ns.W.Name keys ("Rusted salvage", "Iron salvage", "Steel salvage")
 --   GC.SlotPrice(row) -> n | nil                       GC.TemperCost(weight, step, q) -> n
 --   GC.RepairCost(row) -> salvage, grain | nil         GC.Sellable(row) -> n | nil
 --   GC.OnSale(row, chaptersDone, forge) -> boolean     GC.SupplyOnSale(supplyRow, opened) -> boolean
@@ -15,8 +16,8 @@ local GD = ns.GearData
 local GC = {}
 ns.GearCore = GC
 
-GC.QUALITY_BASE = { [0] = 1, [1] = 2, [2] = 4, [3] = 6 }
-GC.QUALITY_COLOUR = { [0] = "9d9d9d", [1] = "ffffff", [2] = "1eff00", [3] = "0070dd" }
+GC.QUALITY_BASE = { [0] = 1, [1] = 2, [2] = 4, [3] = 6, [4] = 8 } -- 4 epic: a named piece only (d253)
+GC.QUALITY_COLOUR = { [0] = "9d9d9d", [1] = "ffffff", [2] = "1eff00", [3] = "0070dd", [4] = "a335ee" }
 GC.STACK_MAX = { salvage = 99, supply = 20, relic = 20 }
 GC.GREEN = 2
 -- unlock: the influence step (ns.InfluenceCore) that puts the row on sale; a row with none is always on sale.
@@ -41,15 +42,17 @@ GC.SHOP_SUPPLIES = {
     note = "+50% gear finds", unlock = "supplies" },
 }
 
-local WEAR_LEVEL = { 1, 6 }
-local KIT_PRICE = { { [0] = 45, [1] = 120 }, { [0] = 90, [1] = 270 } } -- by tier, then quality
+GC.SCRAP = { "Rusted salvage", "Iron salvage", "Steel salvage" }
+local WEAR_LEVEL = { 1, 6, 11 }
+local KIT_PRICE = { { [0] = 45, [1] = 120 }, { [0] = 90, [1] = 270 }, { [0] = 180, [1] = 540 } } -- by tier, then quality
 local KIT_WEIGHT = 300
 local TEMPER_STEP = { 1, 2, 3, 5, 8 }
-local GREEN, BLUE = GC.GREEN, 3
+local GREEN, BLUE, EPIC = GC.GREEN, 3, 4
 -- The Forge's green kit price by tier, for the shop only: KIT_PRICE has no green, so a dropped green keeps no SlotPrice
 -- (Sellable and RepairCost read SlotPrice).
-local GREEN_KIT = { 360, 810 }
-local SALVAGE = { [0] = 1, [1] = 1, [2] = 1, [3] = 2 }
+local GREEN_KIT = { 360, 810, 1620 }
+-- An epic repairs and breaks down at twice a blue (d253).
+local SALVAGE = { [0] = 1, [1] = 1, [2] = 1, [3] = 2, [4] = 4 }
 local REPAIR_PERCENT = 40
 local SELL_DIVISOR = 4
 local START_STOCK = { mainhand = true, offhand = true, chest = true, legs = true, feet = true } -- grey, first tier
@@ -121,6 +124,7 @@ end
 function GC.TemperCost(weight, step, q)
   local cost = math.ceil(TEMPER_STEP[step] * weight / 100)
   if q == BLUE then return cost * 2 end
+  if q == EPIC then return cost * 4 end -- twice a blue's (d253)
   return cost
 end
 
@@ -163,8 +167,10 @@ GC.ROLLS = {
 
 local ARMOR = { chest = 8, legs = 7, head = 6, shoulder = 5, feet = 5, hands = 4, waist = 3, wrist = 3, back = 2 }
 local SHIELD_ARMOR = 10
-local OFFHAND = { p0 = "shield", p1 = "shield", p3 = "shield", p4 = "shield", p2 = "damage", p5 = "damage" } -- any other has no base line
-local SET_STATS = { ["Deathguard's Watch"] = { "Stamina", "Strength" }, ["Ambermill Warding"] = { "Intellect", "Spirit" } }
+local OFFHAND = { p0 = "shield", p1 = "shield", p3 = "shield", p4 = "shield", pA = "shield", pB = "shield", p2 = "damage",
+  p5 = "damage", pC = "damage" } -- any other has no base line
+local SET_STATS = { ["Deathguard's Watch"] = { "Stamina", "Strength" },
+  ["Ambermill Warding"] = { "Intellect", "Spirit" }, ["Tarren Mill Vigil"] = { "Agility", "Stamina" } }
 
 function GC.CanRoll(row)
   return type(row) == "table" and row.q >= GREEN and row.set == nil and row.named == nil

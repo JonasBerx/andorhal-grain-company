@@ -36,7 +36,8 @@ local function guildTable() -- reads only: never creates GuildSyncDB3 (selftests
   return nil
 end
 
--- rows, partial, tableRef, known. rows = { [key] = { name, class, online, prof1, prof2, rankIndex } }.
+-- rows, partial, tableRef, known. rows = { [key] = { name, class, online, prof1, prof2, rankIndex, note, officerNote } }.
+-- note is the public note; officerNote only while this character can read officer notes (#292).
 function Comm.Roster()
   local g = guildTable()
   if not g then return {}, false, nil, false end
@@ -46,7 +47,8 @@ function Comm.Roster()
       local key = type(m) == "table" and Wire().Key(m.name) or nil
       if key then
         rows[key] = { name = m.name, class = m.class, online = m.online and true or false, prof1 = m.prof1,
-                      prof2 = m.prof2, rankIndex = m.rankIndex }
+                      prof2 = m.prof2, rankIndex = m.rankIndex, note = m.note,
+                      officerNote = g.canSeeOfficerNotes and m.officerNote or nil }
       end
     end
     cache.ref, cache.rows = g, rows

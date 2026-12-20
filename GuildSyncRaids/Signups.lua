@@ -83,18 +83,19 @@ local NOCHAR_TIP = "The member types /char claim Name in Discord, or an officer 
 local NOCHAR_ROOM = 54 -- the tag is about 120 px; a marker's 66 px gap before the role text is widened by this
 
 -- The tag's hover (GameTooltip through the hub's compat call).
+-- #292: a Discord-only sign-up resolved to a guild character; the hover says why (the Discord name is in the tag).
+local MATCH_WHY = { ["same name"] = "The Discord name is the same as this character's name.",
+  ["guild note"] = "This character's guild note holds the Discord name.", pick = "You picked this character on this client." }
+local PICK_W = 96 -- the Pick character button
+
 local function tipShow(self)
   local tip = M.Compat.Tooltip()
   if not tip then return end
+  local why = rawget(self, "gsTip") -- a frame may answer a method for an unknown field
   tip:SetOwner(self, "ANCHOR_RIGHT")
-  tip:SetText("No character linked")
-  tip:AddLine(NOCHAR_TIP, C.grey[1], C.grey[2], C.grey[3], true)
+  tip:SetText(why and "Matched to a character" or "No character linked")
+  tip:AddLine(why or NOCHAR_TIP, C.grey[1], C.grey[2], C.grey[3], true)
   tip:Show()
-end
-
-local function tipHide()
-  local tip = M.Compat.Tooltip()
-  if tip then tip:Hide() end
 end
 
 local function rowButton(parent)
@@ -145,7 +146,7 @@ function ns.BuildSignups(card)
       local h = CreateFrame("Frame", nil, child)
       h:EnableMouse(true)
       h:SetScript("OnEnter", function(self) M.Safe(tipShow, self) end)
-      h:SetScript("OnLeave", tipHide)
+      h:SetScript("OnLeave", ns.HideHint)
       return h
     end,
   }
@@ -173,8 +174,13 @@ function ns.BuildSignups(card)
   P.line = ns.Label(child, T.highlightSmall)
   P.line:SetWordWrap(true)
   grey(P.line)
+  -- #293: the Type sign-ups box (the paste box helper) with its Add and Cancel, and the line of what happened
+  P.typeInset, P.typeBox = ns.InsetTextBox(child, ns.SignupText.MAX_TEXT)
+  P.typeLine = ns.Label(child, T.highlightSmall)
+  P.typeLine:SetWordWrap(true)
+  grey(P.typeLine)
   P.all = {}
-  for _, k in ipairs({ "panel", "tonightDiv", "note", "line", "barDiv", "result", "invite" }) do
+  for _, k in ipairs({ "typeInset", "typeLine", "panel", "tonightDiv", "note", "line", "barDiv", "result", "invite" }) do
     if P[k] then P.all[#P.all + 1] = P[k] end
   end
   for _, f in ipairs(P.all) do f:Hide() end
@@ -217,30 +223,6 @@ local function noCharTag(P, fs)
   return m
 end
 
--- One sign-up line (or a No answer line with role nil): icon, name, marker when the name has a roster row, role;
--- with no character (#197) the no-character tag, the name narrowed to leave it room.
-local function signupLine(P, rows, py, D, text, class, role, character)
-  if role then icon(P, role, py) end
-  local f = nameText(P, text, py + 2, character and D.nameW or (D.nameW - NOCHAR_ROOM))
-  local r = rowOf(rows, character)
-  colour(f, r, class)
-  if not character then
-    noCharTag(P, f)
-  elseif r then
-    local m = take(P, "markers")
-    m:ClearAllPoints()
-    m:SetPoint("LEFT", f, "RIGHT", 4, 0)
-    m:SetText(r.online and "(online)" or "(offline)")
-  end
-  roleText(P, D, role, D.PW - 180, py + 2)
-end
-
-local function heading(P, text, py)
-  local h = take(P, "heads")
-  at(h, 10, -py)
-  h:SetText(text)
-end
-
 local function button(P, text, x, y, w, onClick)
   local b = take(P, "buttons")
   at(b, x, -y)
@@ -249,6 +231,69 @@ local function button(P, text, x, y, w, onClick)
   b:SetEnabled(true) -- a reused button may have been disabled by an earlier draw
   b.gsClick = onClick
   return b
+end
+
+-- #292: the grey "(discord name)" tag after a matched row's character name ("(name, auto)" for a match the rule made),
+-- with its hover; extra (a row's own mark) goes first.
+local function matchTag(P, fs, disc, via, extra)
+  local m = take(P, "markers")
+  m:ClearAllPoints()
+  m:SetPoint("LEFT", fs, "RIGHT", 4, 0)
+  m:SetText((extra and (extra .. " ") or "") .. "(" .. esc(disc) .. (via == "pick" and "" or ", auto") .. ")")
+  local h = take(P, "hovers")
+  h:ClearAllPoints()
+  h:SetAllPoints(m)
+  h.gsTip = MATCH_WHY[via]
+  return m
+end
+
+-- #292: the Pick character button (Change on a matched row) at the right edge of the line at py; it opens the pick menu.
+local function pickButton(P, py, disc, matched)
+  local b
+  b = button(P, matched and "Change" or "Pick character", P.PW - PICK_W - 4, py, PICK_W, function()
+    if type(ns.PickMenu) == "function" then ns.PickMenu(b, disc) end
+  end)
+  return b
+end
+
+-- The name width of a Discord-only row: room for its tag, and without the role text for the button too.
+local function discNameW(D)
+  return D.roleShown and (D.nameW - NOCHAR_ROOM) or math.max(40, D.PW - 258)
+end
+
+-- One sign-up line (or a No answer line with role nil): icon, name, marker when the name has a roster row, role;
+-- with no character (#197) the no-character tag, the name narrowed to leave it room. disc (#292) is the Discord name of
+-- a Discord-only sign-up: its line is a button high with the Pick character button, and via (how it resolved) says the
+-- name is a matched character's.
+local function signupLine(P, rows, py, D, text, class, role, character, disc, via, typed)
+  local dy = disc and 3 or 0
+  if role then icon(P, role, py + dy) end
+  local f = nameText(P, text, py + 2 + dy, disc and discNameW(D) or character and D.nameW or (D.nameW - NOCHAR_ROOM))
+  local r = rowOf(rows, character)
+  colour(f, r, class)
+  if disc then
+    if via then matchTag(P, f, disc, via) else noCharTag(P, f) end
+    pickButton(P, py, disc, via ~= nil)
+  elseif not character then
+    noCharTag(P, f)
+  elseif r then
+    local m = take(P, "markers")
+    m:ClearAllPoints()
+    m:SetPoint("LEFT", f, "RIGHT", 4, 0)
+    m:SetText((r.online and "(online)" or "(offline)") .. (typed and " typed" or ""))
+  elseif typed then
+    local m = take(P, "markers")
+    m:ClearAllPoints()
+    m:SetPoint("LEFT", f, "RIGHT", 4, 0)
+    m:SetText("typed") -- #293: a sign-up typed on this client
+  end
+  roleText(P, D, role, D.PW - 180, py + 2 + dy)
+end
+
+local function heading(P, text, py)
+  local h = take(P, "heads")
+  at(h, 10, -py)
+  h:SetText(text)
 end
 
 -- The panel's pooled helpers for InvitesView.lua (the P.draw seam; y positive downwards on P.child).
@@ -264,6 +309,8 @@ local function drawHelpers(P)
       return m
     end,
     noChar = function(fs) return noCharTag(P, fs) end,
+    matched = function(fs, disc, via, extra) return matchTag(P, fs, disc, via, extra) end,
+    pick = function(py, disc, matched) return pickButton(P, py, disc, matched) end,
     icon = function(role, py) icon(P, role, py) end,
     role = function(D, role, x, py) roleText(P, D, role, x, py) end,
     colour = colour,
@@ -285,6 +332,52 @@ local function drawHelpers(P)
       return py + 30
     end,
   }
+end
+
+-- #293: Type sign-ups. The button opens the box; Add types its text onto this client's sign-ups for the raid (never
+-- sent) and answers in one line, with the words that named no guild member and an Add anyway button each.
+local function typedBlock(P, ev, D, py)
+  local function again() M.RefreshPage() end
+  if P.typing then
+    at(P.typeInset, 10, -py)
+    P.typeInset:SetSize(D.PW - 20, 70)
+    P.typeInset:Show()
+    py = py + 74
+    P.draw.button("Add", 10, py, 70, function()
+      local line, notRead = ns.TypeSignups(ev.id, P.typeBox:GetText())
+      P.typed = { key = ev.key, line = line or notRead or "", notRead = line and notRead or {} }
+      if line then P.typeBox:SetText("") end
+      P.typing = false
+      again()
+    end)
+    P.draw.button("Cancel", 86, py, 70, function() P.typing = false; again() end)
+  else
+    P.draw.button("Type sign-ups", 10, py, 120, function() P.typing = true; again() end)
+  end
+  py = py + BUTTON_H + 4
+  local r = P.typed
+  if not (r and r.key == ev.key) then return py end
+  at(P.typeLine, 10, -py)
+  P.typeLine:SetWidth(D.PW - 20)
+  P.typeLine:SetText(esc(r.line))
+  P.typeLine:Show()
+  py = py + 20
+  if #r.notRead > 0 then
+    heading(P, "Not read (" .. #r.notRead .. ")", py)
+    py = py + 16
+    for i, w in ipairs(r.notRead) do
+      nameText(P, w.word, py + 2, math.max(40, D.PW - 160))
+      P.draw.button("Add anyway", D.PW - 110, py, 100, function()
+        local line = ns.TypeAnyway(ev.id, w)
+        table.remove(r.notRead, i)
+        r.line = line or r.line
+        again()
+      end)
+      py = py + BUTTON_H + 2
+    end
+    py = py + 4
+  end
+  return py
 end
 
 function ns.DrawSignups(card, ev, view, rows, t, layout, top)
@@ -309,6 +402,7 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
     P.key = ev.key
     P.scroll:SetVerticalScroll(0)
     P.first = true -- the result line holds its first words until an invite click answers in it
+    P.typing, P.typed = false, nil
   end
   -- ticket 57: a viewer on a complete raid today. Wave 4: with the Tonight tab (the shell's ns.ShowTab and 57's
   -- ns.DrawTonight) the Tonight section and the bar live there; this tab shows them only while the session's
@@ -349,6 +443,7 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
       py = py + 8
     end
   end
+  py = typedBlock(P, ev, D, py)
   for _, k in ipairs(KINDS) do
     local list = {}
     for _, s in ipairs(ev.signups or {}) do if s.kind == k then list[#list + 1] = s end end
@@ -357,8 +452,11 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
       py = py + 16
       for _, s in ipairs(list) do
         local char = (s.character or "") ~= "" and s.character or nil
-        signupLine(P, rows, py, D, char or s.discord, s.class, s.role or "", char)
-        py = py + 17
+        local disc = (not char and (s.discord or "") ~= "") and s.discord or nil
+        local via = disc and type(ns.ResolveDiscord) == "function" and ns.ResolveDiscord(disc) or nil
+        signupLine(P, rows, py, D, via and via.name or char or s.discord, s.class, s.role or "", char or (via and via.name),
+          disc, via and via.how, s.typed)
+        py = py + (disc and (BUTTON_H + 2) or 17)
       end
       py = py + 4
     end
@@ -380,7 +478,7 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
   P.result:Show()
   if not ev.complete then
     P.first = true -- back to the first words once the raid is complete; the scroll stays (f4769)
-    P.result:SetText("sign-ups still arriving")
+    P.result:SetText("Sign-ups still arriving.")
     return
   end
   -- The first words follow the current batch (/gsraids batch, the Options dropdown) at every draw (f4768).
@@ -388,9 +486,11 @@ function ns.DrawSignups(card, ev, view, rows, t, layout, top)
     local source = ns.InviteSource
     local n = ns.DB().batch or 5
     if P.tonight and type(source) == "function" and source(ev) == "roster" then
-      P.result:SetText("One click invites the next " .. n .. " online players on the roster, group 1 first.")
+      P.result:SetText("One click invites the next " .. (n == 1 and "online player" or n .. " online players")
+        .. " on the roster, group 1 first.")
     else
-      P.result:SetText("One click invites the next " .. n .. " online primary and late sign-ups.")
+      P.result:SetText("One click invites the next " .. (n == 1 and "online player signed up as primary or late."
+        or n .. " online primary and late sign-ups."))
     end
   end
   P.invite:SetText(ns.Text.InviteNext(ns.DB().batch or 5)) -- the label follows the batch, as Tonight's does

@@ -22,7 +22,7 @@ ns.FollowerData = {
   BODIES = { m = true, f = true },
   PRICES = { 100, 1000, 10000 }, -- index = held + 1
   CAP_USE = 3, CAP_RESERVE = 2, CAP_ALL = 5, CAP_BOUGHT = 3,
-  MAX_LEVEL = 10, XP_BASE = 100, XP_STEP = 75, LEVEL_POWER = 5, AFFINITY = 8,
+  MAX_LEVEL = 15, XP_BASE = 100, XP_STEP = 75, LEVEL_POWER = 5, AFFINITY = 8, -- 15 since #19; never above Record's wire bound 20
   TRAIT_POWER = { veteran = { power = 5 }, quiet = { power = 4, rowKind = "Scout" } },
   -- What a worn gear stat is worth to a class kind, in tenths; a stat a kind does not name counts for nothing.
   -- Stat Power = floor(sum of stat x weight / STAT_DIVISOR), read by ns.GearCore.StatPower (issue 43).

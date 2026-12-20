@@ -107,7 +107,7 @@ end
 function A.Lines(R)
   local L = { raiders = {}, nights = {} }
   if #R.nights == 0 then
-    L.head = "No boss pulls recorded on this character yet."
+    L.head = "No boss pulls recorded on this character yet. A pull is recorded when your group pulls a boss."
     return L
   end
   L.head = "Attendance from boss pulls recorded on this character: " .. plural(R.n, "night", "nights") .. ", "

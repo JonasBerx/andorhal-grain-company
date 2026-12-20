@@ -6,7 +6,7 @@ if not ns.M then return end
 -- Exports ns.RollRules (RR), with the constants RANGES, ENGLISH, ROLLTIME, MINTIME, MAXTIME, EXTRA, CHATMAX,
 -- OTHERSMAX, WHYMAX (the longest council reason, in bytes), REFMAX (the longest ref Record makes), MAXENTRIES (the
 -- most not-counted lines Add stores per round), COUNCILTIME (the council's seconds), COUNCILMAX (council names),
--- RESERVEMAX (the rows ReserveParse keeps) and:
+-- RESERVEMAX (the rows ReserveParse keeps), WARNTIME (#260: the seconds left at the roll's one warning line) and:
 --   RR.ParseRoll(line, fmt) -> { name, roll, lo, hi } | nil    a /roll system line, fmt nil reads ENGLISH
 --   RR.RollTime(v) -> seconds        RR.Open(t, opts) -> st    opts { item, suffix, count, rollTime, group, fill,
 --     only, reserved } only = { [key] = true }: only those keys roll, on 100; another key is "not named" (Again
@@ -46,13 +46,20 @@ if not ns.M then return end
 --   RR.ReserveUse(used, ref, rec, key) -> used (a new table)
 --   RR.ReserveRecord(row, who, at, session, place) -> award (how "sr", no roll) | nil, "who" | "ref"
 --   RR.OpenLine(itemText, seconds), RR.AgainLine(itemText, names), RR.WinLine(itemText, recs),
---     RR.ReserveLine(itemText, names, seconds) -> chat line
+--     RR.ReserveLine(itemText, names, seconds), RR.WarnLine(itemText) -> chat line (WarnLine, #260: "5 seconds left
+--     to roll for <item>.")
+--   RR.ResultLine(itemText, st) -> "Rolls for <item>[ (tie: A, B)]: Name roll label, ..." | nil (no counted roll)
+--     (#256): the winners first (places settled in earlier rounds, then this round's), the tied next, then the other
+--     counted rolls of this round in rank order; whole entries only, at most RR.CHATMAX bytes
 --   RR.Channel(groupKind, leads) -> "RAID_WARNING" | "RAID" | "PARTY" | nil
+--   RR.AwardChannel(choice, groupKind) -> "RAID_WARNING" | "RAID" | "PARTY" | "GUILD" | "OFFICER" | nil   the award
+--     line's channel (#256) for the saved choice "RAID" | "RAID_WARNING" | "GUILD" | "OFFICER" | "OFF" (anything else
+--     is "RAID_WARNING", today's channel); Raid and Raid warning are party chat in a party and nil solo; "OFF" is nil
 -- Groups rank first to last: 1 team main spec, 2 fill-in main spec, 3 off spec, 4 disenchant.
 
 local RR = { RANGES = { [100] = "ms", [99] = "os", [98] = "de" }, ENGLISH = "%s rolls %d (%d-%d)", ROLLTIME = 20,
   MINTIME = 10, MAXTIME = 60, EXTRA = 10, CHATMAX = 255, OTHERSMAX = 120, WHYMAX = 200, REFMAX = 64,
-  MAXENTRIES = 80, COUNCILTIME = 120, COUNCILMAX = 3, RESERVEMAX = 120 }
+  MAXENTRIES = 80, COUNCILTIME = 120, COUNCILMAX = 3, RESERVEMAX = 120, WARNTIME = 5 }
 ns.RollRules = RR
 
 local PERPLAYER = 3 -- not-counted lines stored per player per round
@@ -688,6 +695,10 @@ function RR.OpenLine(itemText, seconds)
     .. (isInt(seconds) and seconds or RR.ROLLTIME) .. " s."
 end
 
+function RR.WarnLine(itemText)
+  return RR.WARNTIME .. " seconds left to roll for " .. text(itemText) .. "."
+end
+
 function RR.AgainLine(itemText, names)
   local list = {}
   for _, n in ipairs(type(names) == "table" and names or {}) do
@@ -710,8 +721,42 @@ function RR.WinLine(itemText, recs)
   return head .. join(pieces, ", ", RR.CHATMAX - #head)
 end
 
+function RR.ResultLine(itemText, st)
+  if type(st) ~= "table" or type(st.entries) ~= "table" then return nil end
+  local res = RR.Result(st)
+  if #res.winners == 0 and #res.tied == 0 then return nil end
+  local list, seen = {}, {}
+  local function add(e)
+    if seen[e] or not clean(e.name) then return end
+    seen[e] = true
+    list[#list + 1] = e.name .. " " .. e.roll .. " " .. LABEL[HOW[e.group]]
+  end
+  for _, e in ipairs(res.winners) do add(e) end
+  for _, e in ipairs(res.tied) do add(e) end
+  for _, e in ipairs(RR.Rank(st)) do if e.counted then add(e) end end
+  local head = "Rolls for " .. text(itemText)
+  if #res.tied > 0 then
+    local names = {}
+    for _, e in ipairs(res.tied) do if clean(e.name) then names[#names + 1] = e.name end end
+    head = head .. " (tie: " .. join(names, ", ", RR.OTHERSMAX) .. ")"
+  end
+  head = head .. ": "
+  local body = join(list, ", ", RR.CHATMAX - #head)
+  if body == "" then return nil end
+  return head .. body
+end
+
 function RR.Channel(groupKind, leads)
   if groupKind == "raid" then return leads and "RAID_WARNING" or "RAID" end
   if groupKind == "party" then return "PARTY" end
   return nil
+end
+
+local OWN = { GUILD = true, OFFICER = true }
+function RR.AwardChannel(choice, groupKind)
+  if choice == "OFF" then return nil end
+  if OWN[choice] then return choice end
+  if groupKind == "party" then return "PARTY" end
+  if groupKind ~= "raid" then return nil end
+  return choice == "RAID" and "RAID" or "RAID_WARNING"
 end

@@ -12,7 +12,7 @@ ns.Card = C
 
 C.TOOLTIP_LETTERS = 60 -- the note in the tooltip, then "..."
 C.TOOLTIP_LIKES = 4    -- labels in the tooltip's "Likes:" line, then " +<n>"
-C.TOOLTIP_GROUPS = 2   -- hour groups in the tooltip, then " +<n> more"
+C.TOOLTIP_RANGES = 3   -- hour ranges in the tooltip's "Usually online" line, then " +<n> more" (#316)
 C.TOOLTIP_ALTS = 3     -- alt names in the tooltip's "Alts:" line, then " +<n>" (d832)
 C.STANDING_AT = "top"  -- the Annals title line: first in the section and the tooltip (Look A, d1130)
 
@@ -34,8 +34,8 @@ local function firstLabels(list, n)
   return text
 end
 
-local function when(rec, clock, maxGroups)
-  return ns.Rules.WhenText(rec.mask, clock and clock.weekday, clock and clock.hour, maxGroups)
+local function when(rec, clock, maxRanges)
+  return ns.Rules.WhenText(rec.mask, clock and clock.weekday, clock and clock.hour, maxRanges)
 end
 
 local function hex(x)
@@ -112,7 +112,7 @@ function C.Tooltip(view, clock, withHeader, person, standing)
     local text, cut = ns.Rules.CutLetters(rec.note, C.TOOLTIP_LETTERS)
     lines[#lines + 1] = ns.Escape(text) .. (cut and "..." or "")
   end
-  local w = when(rec, clock, C.TOOLTIP_GROUPS)
+  local w = when(rec, clock, C.TOOLTIP_RANGES)
   if w then lines[#lines + 1] = "Usually online: " .. w end
   local likes = labels(rec.tags)
   if #likes > 0 then lines[#lines + 1] = "Likes: " .. firstLabels(likes, C.TOOLTIP_LIKES) end

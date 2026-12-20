@@ -7,6 +7,8 @@ if not ns.M then return end
 -- the first draw with an ev. Two slots for later tickets: ns.DrawLootBar(bar, ev) above the list (60) and
 -- ns.DrawWants(box, ev, pick) under it (58), each under M.Safe (LOOT-FORMAT.md, "The slots"). In demo the drops are
 -- made up here from ns.DemoData()'s pulls, followed by the awards of the demo loot log (DemoRaid.lua), never saved. Every name and item name goes through ns.Escape.
+-- Each drop row shows its item on the kit's item button (#260, as Inspect's gear rows); hovering the row shows the
+-- game's item tooltip with the random suffix, then the winner line.
 -- Corrections: for ns.MayEdit() a right-click on a drop opens one flat kit menu (the kit has no submenu, so
 -- Winner, How and Move to open a second menu), and the foot holds "Add a drop" and one input line with Save and
 -- Cancel. Rights and demo are checked again at every click; each change goes through ns.Loot.Change or ns.Loot.Add.
@@ -22,6 +24,7 @@ local C, T = K.Tokens.colour, K.Tokens.text -- a text role is read in a function
 local R = ns.LootRules
 local SB = 22 -- the scrollbar's room on the right (ns.ScrollArea)
 local ROW_H, ICON, WORD_W = 34, 28, 96
+local ICON_SCALE = ICON / 37 -- Kit.ItemButton is 37 px
 local DOT = " \194\183 "
 local EMPTY = ns.Text.NO_LOOT
 local EMPTY_ADD = " Add a drop adds one by hand." -- for whoever has Add a drop (ns.MayEdit)
@@ -35,7 +38,7 @@ local HOWS = { { "none", false }, { "council", "council" }, { "soft reserve", "s
 local HINT = "Right-click a drop to correct it."
 local NEEDS = "needs a reason"
 local WHO_MAY = "Only officers and the group's leader correct the loot log."
-local DEMO = "demo: corrections and added drops are not saved."
+local DEMO = ns.Text.DEMO
 local NOT_ITEM = "That is not an item: shift-click one, or type its id."
 local ADD_W, BTN_W, BOX_W, NOTE_W, SHARE_W = 90, 64, 260, 150, 130
 local ARRIVING = "A shared night is still arriving."
@@ -435,11 +438,20 @@ end
 
 -- ---------- the tab ----------
 
+-- The game's item tooltip with the random suffix (SetHyperlink, the link Inspect builds), else the item by id, else
+-- its name; then the winner line.
 local function tipShow(row)
   local tip = M.Compat.Tooltip()
   if not tip then return end
   tip:SetOwner(row, "ANCHOR_RIGHT")
-  if type(tip.SetItemByID) == "function" then tip:SetItemByID(row.tipItem) else tip:SetText(row.tipName) end
+  if type(tip.SetHyperlink) == "function" then
+    local suffix = rawget(row, "tipSuffix") -- optional: read raw, as every optional frame field
+    tip:SetHyperlink("item:" .. row.tipItem .. (suffix and ("::::::" .. suffix) or ""))
+  elseif type(tip.SetItemByID) == "function" then
+    tip:SetItemByID(row.tipItem)
+  else
+    tip:SetText(row.tipName)
+  end
   tip:AddLine(row.tipLine)
   tip:Show()
 end
@@ -519,9 +531,12 @@ local function row(V, i)
   local a = C.active
   r.chosen:SetColorTexture(a[1], a[2], a[3], a[4])
   r.chosen:Hide()
-  r.icon = r:CreateTexture(nil, "ARTWORK")
-  r.icon:SetSize(ICON, ICON)
-  at(r.icon, 2, -3)
+  -- the kit's item button (#260, as Inspect's gear rows), scaled to ICON; it takes no mouse, so hover, pick and the
+  -- right-click menu stay the row's
+  r.icon = K.ItemButton(r)
+  r.icon:SetScale(ICON_SCALE)
+  r.icon:EnableMouse(false)
+  at(r.icon, 2 / ICON_SCALE, -3 / ICON_SCALE)
   r.name = ns.Label(r, T.highlightSmall)
   r.name:SetWordWrap(false)
   r.word = ns.Label(r, T.small, "RIGHT")
@@ -538,7 +553,7 @@ local function row(V, i)
       M.RefreshPage()
     end
   end)
-  r:SetScript("OnEnter", function(self) if self.recId then M.Safe(tipShow, self) end end)
+  r:SetScript("OnEnter", function(self) if rawget(self, "tipItem") then M.Safe(tipShow, self) end end)
   r:SetScript("OnLeave", function() M.Safe(tipHide) end)
   V.rows[i] = r
   return r
@@ -546,7 +561,7 @@ end
 
 local function head(V, i, y, w, text)
   local r = row(V, i)
-  r.recId, r.heldRow, r.adopt = nil, nil, nil
+  r.recId, r.heldRow, r.adopt, r.tipItem = nil, nil, nil, nil
   r.chosen:Hide()
   at(r, 0, -y)
   r:SetSize(w, ROW_H)
@@ -576,14 +591,10 @@ local function drop(V, i, y, w, rec, marks, size, councilOn)
   if type(info) ~= "table" then info = nil end
   local name = info and type(info.name) == "string" and info.name or ("item #" .. tostring(id))
   if info and info.loading then V.wanted[id] = true end
-  if info and info.icon ~= nil then
-    r.icon:SetTexture(info.icon)
-    r.icon:Show()
-  else
-    r.icon:SetTexture(nil)
-    r.icon:Hide()
-  end
   local q = info and type(info.quality) == "number" and info.quality or rec.q
+  local icon = info and info.icon or nil
+  K.SetItem(r.icon, icon, q, nil)
+  r.icon:SetShown(icon ~= nil)
   local x = ICON + 8
   at(r.name, x, -3)
   r.name:SetWidth(w - x - WORD_W - 8)
@@ -611,6 +622,7 @@ local function drop(V, i, y, w, rec, marks, size, councilOn)
   r.word:Show()
   r.line:Show()
   r.tipName, r.tipLine, r.tipItem = esc(name), r.line:GetText(), id
+  r.tipSuffix = type(rec.suffix) == "number" and rec.suffix or nil
   local chosen = V.pick ~= nil and V.pick == rec.id
   r.chosen:SetShown(chosen)
   r:Show()
@@ -760,7 +772,7 @@ function ns.DrawLoot(card, ev, layout, top, view)
   V.note:SetWidth(may == true and NOTE_W or IW)
   V.note:SetText(NOTE)
   V.note:SetShown(not editing)
-  local sharer = officer() and not editing
+  local sharer = officer() and not editing and ev.inGame ~= true
   at(V.hint, 12 + NOTE_W, -footY)
   V.hint:SetWidth(IW - NOTE_W - ADD_W - 8 - (sharer and SHARE_W + 6 or 0))
   V.hint:SetShown(may == true and not editing)
@@ -789,6 +801,7 @@ function ns.DrawLoot(card, ev, layout, top, view)
   end
   at(V.count, 12, -(footY + 16))
   V.count:SetWidth(IW)
-  V.count:SetText(string.format("%d drops on this character. At most %d are kept, for %d days.", #list, R.CAP, R.KEEP / 86400))
+  V.count:SetText(string.format("%d %s on this character. At most %d are kept, for %d days.", #list,
+    #list == 1 and "drop" or "drops", R.CAP, R.KEEP / 86400))
   V.count:Show()
 end

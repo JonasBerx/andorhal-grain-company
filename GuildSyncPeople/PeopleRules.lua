@@ -52,7 +52,7 @@ function R.Set(mask, weekday, hour, on)
   return mask:sub(1, k - 1) .. string.format("%x", v) .. mask:sub(k + 1)
 end
 
--- One day's runs of set hours as "from-to" (to = last set hour + 1), joined with " and "; "" when none.
+-- One day's runs of set hours as a list of "from-to" (to = last set hour + 1); empty when none.
 local function dayRuns(mask, weekday)
   local out, h = {}, 0
   while h < 24 do
@@ -64,7 +64,7 @@ local function dayRuns(mask, weekday)
       h = h + 1
     end
   end
-  return table.concat(out, " and ")
+  return out
 end
 
 -- Days of one group (display positions, ascending): two or more in a row as "Mon-Fri", the rest listed; no wrap.
@@ -80,29 +80,34 @@ local function dayList(positions)
   return table.concat(items, ", ")
 end
 
--- "Mon-Fri 19-23, Sat-Sun 14-24 (server time), around now"; maxGroups (tooltip) adds " +<n> more"; nil with no hours.
-function R.WhenText(mask, weekday, hour, maxGroups)
+-- "Mon-Fri 19-23, Sat-Sun 14-24 (server time), around now"; maxRanges (tooltip) shows at most that many hour ranges
+-- in all, then " +<ranges left out> more" (#316); nil with no hours.
+function R.WhenText(mask, weekday, hour, maxRanges)
   if not R.ValidMask(mask) then return nil end
   local groups, byRuns = {}, {}
   for pos, day in ipairs(R.DAYS) do
     local runs = dayRuns(mask, day)
-    if runs ~= "" then
-      local g = byRuns[runs]
+    if #runs > 0 then
+      local k = table.concat(runs, " and ")
+      local g = byRuns[k]
       if not g then
         g = { runs = runs, days = {} }
-        byRuns[runs] = g
+        byRuns[k] = g
         groups[#groups + 1] = g
       end
       g.days[#g.days + 1] = pos
     end
   end
   if #groups == 0 then return nil end
-  local shown = #groups
-  if maxGroups and shown > maxGroups then shown = maxGroups end
-  local parts = {}
-  for i = 1, shown do parts[i] = dayList(groups[i].days) .. " " .. groups[i].runs end
+  local parts, shown, hidden = {}, 0, 0
+  for _, g in ipairs(groups) do
+    local n = #g.runs
+    if maxRanges then n = math.max(0, math.min(n, maxRanges - shown)) end
+    if n > 0 then parts[#parts + 1] = dayList(g.days) .. " " .. table.concat(g.runs, " and ", 1, n) end
+    shown, hidden = shown + n, hidden + #g.runs - n
+  end
   local text = table.concat(parts, ", ")
-  if shown < #groups then text = text .. " +" .. (#groups - shown) .. " more" end
+  if hidden > 0 then text = text .. " +" .. hidden .. " more" end
   text = text .. " (server time)"
   if R.Has(mask, weekday, hour) then text = text .. ", around now" end
   return text

@@ -1,7 +1,9 @@
 -- GuildSyncExpeditions RiskCore.lua: ns.RiskCore, the pure risk rules (0.19 plan, Seams 4).
 -- Pure: string, table and math only, no globals, no game calls, no random.
---   RC.Need(level, danger) -> n
---   RC.Chances(power, need, danger, modsList) -> { success, wound, death, perma, broken, lost, bands } | nil
+--   RC.Need(level, danger, region) -> n
+--   RC.Chances(power, need, danger, modsList, region) -> { success, wound, death, perma, broken, lost, bands } | nil
+--     region (optional): a row's region. A HARD region asks more and caps success by danger, so a full kit still risks
+--     its follower there (#19, the owner); any other region, or none, keeps the plain rules.
 --     mods, in order race, trait, supply, set, then one per learned talent (Expeditions' modsOf):
 --     { success, deathPct, woundPct, gearPct, broken, noPerma, rest }
 --   RC.Seed(key, start, salt) -> 1..2147483646         RC.Stream(seed) -> a function answering [0, 1) | nil
@@ -27,6 +29,9 @@ local L = { 0, 1, 3, 6 }
 local B = { 3, 6, 10, 15 }
 
 local BANDS = { "perma", "dead", "failw", "fail", "succw", "succ" } -- the order the roll walks
+local TOP = 95
+-- need: added to RC.Need; top: the success ceiling by danger 1..4.
+local HARD = { hillsbrad = { need = 30, top = { 90, 80, 70, 55 } } }
 
 local function clamp(x, lo, hi)
   if x < lo then return lo end
@@ -45,12 +50,15 @@ local function added(sum, by)
   return sum + by
 end
 
-function RC.Need(level, danger)
-  return 7 * level + 4 * (danger - 1) + 3
+function RC.Need(level, danger, region)
+  local hard = HARD[region]
+  return 7 * level + 4 * (danger - 1) + 3 + (hard and hard.need or 0)
 end
 
-function RC.Chances(power, need, danger, modsList)
+function RC.Chances(power, need, danger, modsList, region)
   if not S0[danger] then return nil end
+  local hard = HARD[region]
+  local top = hard and hard.top[danger] or TOP
   local plus, brokenBy, noPerma = 0, 0, false
   local deathPct, woundPct, gearPct = 100, 100, 100
   for _, mod in ipairs(modsList or {}) do
@@ -64,7 +72,7 @@ function RC.Chances(power, need, danger, modsList)
     end
   end
 
-  local s = clamp(S0[danger] + power - need + plus, 5, 95)
+  local s = clamp(S0[danger] + power - need + plus, 5, top)
   local f = 100 - s
   local dth = floor(f * floor(K[danger] * deathPct / 100) / 100)
   local perma = (danger == 4 and not noPerma) and floor(dth * 50 / 100) or 0

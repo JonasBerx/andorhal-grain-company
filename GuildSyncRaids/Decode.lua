@@ -6,8 +6,8 @@ if not ns.M then return end
 -- Decoded cells keep a raw "|": doubling it is display work (GuildSync.Escape), not the decoder's.
 
 local BOM = "\239\187\191"
-local MIN = { E = 5, P = 6, L = 3 } -- fields after the tag
-local LAST = { E = 7, P = 7, L = 5 } -- the last field a v1 decoder knows (E url, L colour); later ones are ignored
+local MIN = { E = 5, P = 6, L = 3, G = 3 } -- fields after the tag
+local LAST = { E = 7, P = 7, L = 5, G = 4 } -- the last field a v1 decoder knows (E url, L colour); later ones are ignored
 local MAX_BYTES = 131072 -- the largest paste the decoder takes (f1494)
 local CEIL = 4102444800 -- 2100-01-01: a later time is refused (date() answers nil past year 3000; f1490)
 
@@ -116,7 +116,7 @@ function ns.Decode(text)
       if #raw - 1 < MIN[kind] then return nil, "format" end
       local f = {}
       for i = 2, math.min(#raw, LAST[kind]) do
-        if kind == "L" and (i == 3 or i == 4) then
+        if (kind == "L" and (i == 3 or i == 4)) or (kind == "G" and i == 4) then
           f[i] = list(raw[i])
         else
           f[i] = cell(raw[i])
@@ -134,6 +134,17 @@ function ns.Decode(text)
         if ev then
           ev.signups[#ev.signups + 1] = { character = f[3], discord = f[4], role = f[5], class = f[6], kind = f[7] }
         end
+      elseif kind == "G" then
+        -- G,<event>,<group>,<names>: seats by position, 5 to a group; an unknown event or group is skipped; fewer than 3 fields or a bad cell is "format" like any known kind (RAIDCAL-FORMAT.md)
+        local ev, g = byId[f[2]], int(f[3])
+        if ev and g and g >= 1 and g <= 8 then
+          ev.seated = ev.seated or {}
+          if not ev.seated[g] then
+            ev.seated[g] = true
+            ev.seats = ev.seats or {}
+            for s = 1, math.min(#f[4], 5) do ev.seats[(g - 1) * 5 + s] = f[4][s] end
+          end
+        end
       else
         cal.teams[#cal.teams + 1] = { name = f[2], active = f[3], bench = f[4] or {}, colour = colour(f[5] or "") }
       end
@@ -142,6 +153,17 @@ function ns.Decode(text)
       local ev = byId[cell(raw[2]) or ""]
       local url = ns.SrUrl(unesc(raw[3]))
       if ev and url then ev.sr = url end
+    end
+  end
+  for _, ev in ipairs(cal.events) do
+    local seats, any = ev.seats, false
+    ev.seated = nil
+    if seats then
+      for i = 1, table.maxn(seats) do
+        seats[i] = seats[i] or ""
+        any = any or seats[i] ~= ""
+      end
+      if not any then ev.seats = nil end
     end
   end
   return cal

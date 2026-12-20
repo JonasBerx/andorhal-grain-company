@@ -1129,7 +1129,7 @@ end
 local GATE = { ["prefix off"] = true, ["roster not known"] = true }
 local CANNOT = "This version cannot send a call." .. NOTHING
 local SENDLINE = {
-  ["demo"] = "Demo: nothing is sent.",
+  ["demo"] = ns.Text.DEMO,
   ["combat"] = "In combat: call after the fight.",
   ["not in a raid"] = ns.Text.NO_RAID,
   ["unknown kind"] = CANNOT,
@@ -1146,6 +1146,8 @@ local SENDLINE = {
 function ns.NotesCall(ev, bossId, opts)
   local anyway = type(opts) == "table" and opts.anyway == true
   if ns.DemoData and ns.DemoData() then return nil, SENDLINE["demo"] end
+  -- a raid made in the game is unknown to the raiders' addons, which would drop the call
+  if type(ev) == "table" and ev.inGame == true then return nil, "Made in the game: raiders' addons cannot show this for it yet." end
   local fight = call("InCombatLockdown")
   if fight ~= false then return nil, SENDLINE["combat"] end
   local kind = type(ns.GroupKind) == "function" and ns.GroupKind() or nil

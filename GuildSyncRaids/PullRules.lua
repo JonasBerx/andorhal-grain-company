@@ -246,7 +246,9 @@ function PullRules.ChatLines(list, n, when)
       lines[#lines + 1] = (p.name or "Unknown boss") .. ", " .. when("%a %d %b %H:%M", p.at) .. ", " .. result .. ", " .. who
     end
   end
-  if #lines == 0 then lines[1] = "No pulls recorded on this character yet." end
+  if #lines == 0 then
+    lines[1] = "No pulls recorded on this character yet. A pull is recorded when your group pulls a boss."
+  end
   return lines
 end
 

@@ -13,7 +13,8 @@ if not ns.M then return end
 --   ns.WantLootTab(ev) -> bool    true when this player runs the loot and ev's raid is chosen or already holds a list
 --   ns.RollSlash()                /gsraids roll: the page, then the Loot tab's window for the shown raid when that tab
 --                                 shows it (the bar's click too), else the loot card
---   ns.SetSessionOption(key, v) -> true | nil  writes rollTime, send, council or give in GuildSyncRaidsDB.session
+--   ns.SetSessionOption(key, v) -> true | nil  writes rollTime, send, council, give or awardChannel in
+--                                 GuildSyncRaidsDB.session
 --   ns.LootMethod(ev) -> "roll" | "sr" | "council"  ev's saved loot method (the item list's method), read from
 --                                 GuildSyncRaidsDB.nights without making a night; anything else answers "roll"
 -- Only the raid leader, an assistant or the party leader runs the loot (ns.Leads("player")); anyone may see the list.
@@ -69,6 +70,13 @@ if not ns.M then return end
 -- the list's session, the row's n and the place. A refusal shows one "Not sent to the raid: <why>" line and nothing is
 -- tried again by itself. The reader knows a W's subject only once its store took the record (RollPopup.lua, onWon),
 -- so the Change of an award whose W was refused reaches the raiders as a new subject and counts against the told cap.
+-- Chat (#256, #260), from a click only (the 5 s line from the tick), never in demo: Start roll says the open line;
+-- Roll again its line, then the tie's result line (RR.ResultLine, built before RR.Again); an award from a roll the
+-- award line (RR.WinLine) on session.awardChannel (RR.AwardChannel, Off says none; a refused channel fills the chat box
+-- and the notice says why), then the result line. The 1 s tick says RR.WarnLine once per round when RR.WARNTIME
+-- seconds are left, sent only (d224: never the chat box; with send off it is dropped). Roll calls (open, reserved, again, the 5 s line) take RR.Channel: a raid warning while leading,
+-- raid chat otherwise; the result line keeps to raid (or party) chat. The result line follows only when the line
+-- before it did not fill the chat box (the box holds one line).
 -- Hand-over (session.give, off by default): after an award's record, W and chat line, Assign, Assign by hand, council
 -- Assign and the one-reserver Assign (never the guild bank or a Change) give the item from the open loot window by
 -- master loot (GiveMasterLoot), once, from the click, only when the record was accepted; a failure shows one "Not handed over: <why>" line.
@@ -159,12 +167,12 @@ local function fixList(s)
 end
 
 -- -> the shown raid's event from ns.View().events, or nil (no raid chosen, or demo).
-local function shownEvent()
+local function shownEvent(view)
   if M.Demo() == true then return nil end
   local chosen = ns.PageState and ns.PageState.chosen
   local ev
   if chosen ~= nil and type(ns.View) == "function" then
-    for _, x in ipairs(ns.View().events) do if x.key == chosen then ev = x end end
+    for _, x in ipairs((view or ns.View()).events) do if x.key == chosen then ev = x end end
   end
   return ev
 end
@@ -587,12 +595,38 @@ local function rosterList()
   return roster
 end
 
--- The one chat path: ns.SayLine on the channel for this group, from a click only, never in demo.
-local function sayLine(text)
-  if demo() or type(ns.SayLine) ~= "function" then return end
-  local kind = type(ns.GroupKind) == "function" and ns.GroupKind() or nil
-  local channel = RR.Channel(Plain(kind), leads())
-  if channel then ns.SayLine(channel, text) end
+local function groupKind() return Plain(type(ns.GroupKind) == "function" and ns.GroupKind() or nil) end
+
+-- The one chat path: ns.SayLine on the channel for this group, from a click or the 5 s line's tick, never in demo.
+-- A roll call goes as a raid warning while this player leads (RR.Channel); plain (the result line, #260) keeps to raid
+-- or party chat. fill goes to SayLine (false: sent or dropped, never the chat box). Answers SayLine's.
+local function sayLine(text, plain, fill)
+  if demo() or type(ns.SayLine) ~= "function" or type(text) ~= "string" then return nil end
+  local channel = RR.Channel(groupKind(), not plain and leads())
+  if channel then return ns.SayLine(channel, text, fill) end
+  return nil
+end
+
+-- The award line (#256) on the channel saved as session.awardChannel (RR.AwardChannel; Off says nothing). A channel
+-- this player cannot use fills the chat box. Answers SayLine's first two values and the window's note (or nil).
+local AWARD_WHY = { ["not in a guild"] = "You are not in a guild.", ["not an officer"] = "You are not an officer.",
+  ["not leader"] = "You do not lead the raid.", ["not in a raid"] = "NO_RAID", ["not grouped"] = "NO_GROUP" }
+local function awardLine(text)
+  if demo() or type(ns.SayLine) ~= "function" then return nil end
+  local db = ns.DB()
+  local choice = type(db.session) == "table" and db.session.awardChannel or nil
+  local channel = RR.AwardChannel(choice, groupKind())
+  if not channel then return nil end
+  local good, how, why = ns.SayLine(channel, text, true)
+  local text = why and AWARD_WHY[why]
+  text = text and (ns.Text[text] or text) or (why and esc(tostring(why)) .. ".")
+  local note = why and ("Award line not sent. " .. text .. " It is in the chat box.")
+  return good, how, note
+end
+
+-- After today's line from the same click: the roll's result line, unless that line filled the chat box (it holds one).
+local function sayResult(line, how)
+  if line and how ~= "filled" then sayLine(line, true) end
 end
 
 -- ---------- the sends ----------
@@ -757,8 +791,18 @@ local function takeUnread(t)
   if R then RR.Unread(R.rr, hiddenNow() - R.hiddenBase, t) end
 end
 
--- A 1 s tick while a roll runs: it redraws, and takes the unread count once at the closing moment. It never assigns,
--- says or records.
+-- The roll's one "5 seconds left" line per round (#260), once 1 to RR.WARNTIME seconds are left: the one SayLine
+-- call from a timer (Chat.lua). Its channel is read now, so it goes on raid chat once the lead is lost. Sent only
+-- (d224): with send off, or a send the client refuses now, it is dropped and the chat box never opens.
+local function warn(t)
+  local left = R.rr.closesAt - t
+  if R.warned == R.rr.round or left <= 0 or left > RR.WARNTIME then return end
+  R.warned = R.rr.round
+  sayLine(RR.WarnLine(R.chat), false, false)
+end
+
+-- A 1 s tick while a roll runs: it redraws, takes the unread count once at the closing moment and says the 5 s line
+-- (after the next tick is set, so a failed say cannot stop the roll). It never assigns or records.
 local ticking, tick, demoRolls
 local function startTick()
   if ticking then return end
@@ -774,7 +818,10 @@ function tick()
     R.over = true
   end
   redraw()
-  if not R.over then startTick() end
+  if not R.over then
+    startTick()
+    warn(t)
+  end
 end
 
 -- In demo only: the made-up raiders' rolls for the open roll (DemoRaid.Plan; only = the named keys or nil), each
@@ -902,6 +949,7 @@ local function rollAgain()
   local db = ns.DB()
   local rollTime = type(db.session) == "table" and db.session.rollTime or nil
   local t = now()
+  local result = RR.ResultLine(R.chat, R.rr) -- before Again: the tie's own round
   local good, why = RR.Again(R.rr, t, rollTime)
   if not good then say(esc(why)) redraw() return end
   -- the roll-off counts its own unread lines from 0
@@ -915,7 +963,7 @@ local function rollAgain()
   local line = tell(R.o, true, R.list.session)
   if line then say(line) end
   R.over = false
-  sayLine(RR.AgainLine(R.chat, names))
+  sayResult(result, select(2, sayLine(RR.AgainLine(R.chat, names))))
   local tied = {}
   for _, k in ipairs(keys) do tied[k] = true end
   demoRolls(tied, { res.hi })
@@ -978,9 +1026,10 @@ local function award(picks)
     removeRow(list, S.n)
   end
   R = nil
-  say(joined(joined(#refused > 0 and ("Not recorded: " .. esc(table.concat(refused, "; "))) or "", sendLine),
-    #hand > 0 and table.concat(hand, "; ") or nil))
-  sayLine(RR.WinLine(S.chat, recs))
+  local _, how, note = awardLine(RR.WinLine(S.chat, recs))
+  say(joined(joined(joined(#refused > 0 and ("Not recorded: " .. esc(table.concat(refused, "; "))) or "", sendLine),
+    #hand > 0 and table.concat(hand, "; ") or nil), note))
+  sayResult(RR.ResultLine(S.chat, rr), how)
   redraw()
 end
 
@@ -1514,6 +1563,8 @@ local AFTER_PULL = "Changed after the first pull: the list still counts."
 -- Sends the saved list of store as one L -> nil when sent or not tried, else the refusal line.
 local function tellReserves(store, ev)
   if not canTell() or ev == nil then return nil end
+  -- a raid made in the game is unknown to the raiders' addons, which would drop the list
+  if ev.inGame == true then return "Made in the game: raiders' addons cannot show this for it yet." end
   local res = store.reserves
   local rows = {}
   for _, r in ipairs(res.rows) do
@@ -1548,23 +1599,28 @@ local function commitReserves(store, map, ev)
   -- the lines in order: the head, the after-pull line, the not-in-the-raid rows (each with Pick, never cut), the bad
   -- lines (the first BAD_SHOWN, then one fold line), the other not-counted rows (never cut) and the not-kept rows (the
   -- first NOT_KEPT_SHOWN, then one fold line)
-  add(#res.rows .. " reserves read, " .. #check.notCounted .. " not counted")
+  add(#res.rows .. (#res.rows == 1 and " reserve" or " reserves") .. " read, " .. #check.notCounted .. " not counted")
   if resForm.pulled then add(AFTER_PULL) end
   notCounted(true)
   local kept = ": not kept (over " .. RR.RESERVEMAX .. " reserves)"
   for i, b in ipairs(res.bad) do
     if i <= BAD_SHOWN then add("Line " .. b.line .. " not read: " .. esc(b.why)) end
   end
-  if #res.bad > BAD_SHOWN then add("and " .. (#res.bad - BAD_SHOWN) .. " more lines not read") end
+  local bad = #res.bad - BAD_SHOWN
+  if bad > 0 then add("and " .. bad .. (bad == 1 and " more line" or " more lines") .. " not read") end
   notCounted(false)
   for i, r in ipairs(res.notKept) do
     if i <= NOT_KEPT_SHOWN then add(esc(r.name) .. " - " .. esc(itemName(r.item)) .. kept) end
   end
-  if #res.notKept > NOT_KEPT_SHOWN then
-    add("and " .. (#res.notKept - NOT_KEPT_SHOWN) .. " more reserves not kept (over " .. RR.RESERVEMAX .. " reserves)")
+  local over = #res.notKept - NOT_KEPT_SHOWN
+  if over > 0 then
+    add("and " .. over .. (over == 1 and " more reserve" or " more reserves") .. " not kept (over " .. RR.RESERVEMAX
+      .. " reserves)")
   end
   resForm.lines = out
 end
+
+ns.TellReserves = tellReserves -- the test seam
 
 local function resSave()
   if not leads() or not V.rBox then return end
@@ -1588,7 +1644,7 @@ local function resSend()
   if not leads() then return end
   local store = resStore(currentList())
   local res = ownReserves(store)
-  if not res then resForm.note = "No reserve list saved yet." redraw() return end
+  if not res then resForm.note = "No reserve list saved yet: paste one and press Save." redraw() return end
   res.at = nextAt(store)
   resForm.note = tellReserves(store, shownEvent()) or ""
   redraw()
@@ -1633,8 +1689,8 @@ local function openReserves()
   if type(res) == "table" and type(res.rows) == "table" and not ownReserves(store) then
     local map = raidMap()
     local who = type(res.by) == "string" and (map and map[res.by] or res.by) or "another player"
-    resForm.note = "A reserve list from " .. esc(who) .. " is held (" .. #res.rows .. " reserves). Save your own list"
-      .. " to settle reserved items."
+    resForm.note = "A reserve list from " .. esc(who) .. " is held (" .. #res.rows
+      .. (#res.rows == 1 and " reserve" or " reserves") .. "). Save your own list to settle reserved items."
   end
   redraw()
 end
@@ -1678,6 +1734,8 @@ local function buildContent(host)
   V = { root = body, rows = {}, lines = {}, doneRows = {}, kinds = {}, cols = setmetatable({}, { __mode = "k" }) }
   V.lead = ns.Label(body, role("disable"))
   V.lead:SetText(LEAD_WHY)
+  V.teams = ns.Label(body, role("small")) -- #220: "Items tonight: Team A 4, Team B 3", set by teamLine
+  V.teams:SetWordWrap(false) -- one line, cut on a narrow card
   -- the roll block: an outlined inset
   V.roll = K.Inset(body) or CreateFrame("Frame", nil, body)
   V.roll:SetHeight(1)
@@ -2429,7 +2487,7 @@ local function drawLists(t, w, y, room, lead, formOn)
     else
       local s = esc(kindText(kind, reason, hand, methodOf(list) == "council" and r.case or nil))
       local n = wantCount(r.item, ctx.map)
-      if n > 0 then s = s .. " " .. DOT .. " " .. n .. " want it" end
+      if n > 0 then s = s .. " " .. DOT .. " " .. n .. (n == 1 and " wants it" or " want it") end
       kl:SetText(s)
     end
     row.extra:SetText(res and #names == 1 and ("Assign to " .. names[1]) or kind == "council" and "Council" or "Start roll")
@@ -2490,6 +2548,20 @@ local function drawLists(t, w, y, room, lead, formOn)
   endRows(V.doneRows, #list.done, V.doneChild, ROW2)
 end
 
+-- #220: the shown raid's per-team item count for the night, as one line, or nil (no raid, a demo, or fewer than two
+-- teams among its raiders). Teams come from the pasted team lists (ns.View().teams); the count only shows.
+local function teamLine()
+  local LR = ns.LootRules
+  if M.Demo() == true or type(ns.View) ~= "function" or type(ns.Key) ~= "function" or type(LR) ~= "table"
+      or type(LR.TeamCount) ~= "function" then return nil end
+  local view = ns.View() -- one view build per redraw
+  local ev = shownEvent(view)
+  if ev == nil then return nil end
+  local recs = {}
+  for _, d in ipairs(currentList().done) do recs[#recs + 1] = d.rec end
+  return LR.TeamLine(LR.TeamCount(recs, ev.signups, view.teams, ns.Key, ev.team), ns.SLOT, esc)
+end
+
 -- The content in w x h: the top row, the why line, the foot, then the roll block, the forms and the lists in the
 -- middle (each gets what the ones above it left).
 local function drawContent(w, h)
@@ -2519,6 +2591,14 @@ local function drawContent(w, h)
   if resOn then y = y - 28 end
   at(V.methodBtn, w - 100, y)
   y = y - 28
+  local teams = teamLine()
+  V.teams:SetText(teams or "")
+  V.teams:SetShown(teams ~= nil)
+  if teams then
+    at(V.teams, 0, y)
+    V.teams:SetWidth(w)
+    y = y - 16
+  end
   local whyText = V.why:GetText()
   local hasWhy = type(whyText) == "string" and whyText ~= ""
   at(V.why, 0, y)
@@ -2664,9 +2744,10 @@ function ns.RollSlash()
   openRun(shownEvent())
 end
 
--- The session settings (Raids.lua's settings, and the council view's names): rollTime, send, council and give, in
+-- The session settings (Raids.lua's settings, and the council view's names): rollTime, send, council, give and
+-- awardChannel (#256: "RAID" | "RAID_WARNING" | "GUILD" | "OFFICER" | "OFF", read through RR.AwardChannel), in
 -- GuildSyncRaidsDB.session. Any other key writes nothing.
-local OPTIONS = { rollTime = true, send = true, council = true, give = true }
+local OPTIONS = { rollTime = true, send = true, council = true, give = true, awardChannel = true }
 function ns.SetSessionOption(key, v)
   if not OPTIONS[key] then return nil end
   local db = ns.DB()

@@ -25,6 +25,7 @@ W.Name = {
   rite = "Ritual",
   capstone = "Dungeon",
   ["Iron salvage"] = "Iron Scrap",
+  ["Steel salvage"] = "Steel Scrap",
   ["Rusted salvage"] = "Rusted Scrap",
   idle = "Ready",
   out = "Away",
@@ -35,6 +36,7 @@ W.Name = {
   shop = "Quartermaster",
   T1 = "Level 1-5",
   T2 = "Level 6-10",
+  T3 = "Level 11-15",
   ["death share"] = "Death chance",
 }
 
@@ -137,7 +139,7 @@ function W.TalentsToSpend(n)
   return n .. " talent points to spend"
 end
 
-local QUALITY = { [0] = "Poor", [1] = "Common", [2] = "Uncommon", [3] = "Rare" }
+local QUALITY = { [0] = "Poor", [1] = "Common", [2] = "Uncommon", [3] = "Rare", [4] = "Epic" }
 
 -- Floored to whole minutes; nil or negative reads as under a minute. Minutes are dropped once there is a day.
 function W.Time(seconds)

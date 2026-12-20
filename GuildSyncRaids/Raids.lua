@@ -55,7 +55,7 @@ local M = GuildSync and GuildSync.RegisterModule({
   id = "raids",
   title = "Raids",
   version = "0.5",
-  needs = 12,
+  needs = 13,
   page = {
     title = "Raids",
     icon = "Interface\\Icons\\INV_Misc_Book_11",
@@ -102,7 +102,7 @@ local M = GuildSync and GuildSync.RegisterModule({
     "C_ChatInfo.InChatMessagingLockdown", "C_Item.GetItemInfo", "C_Item.GetItemInfoInstant",
     "C_Item.RequestLoadItemDataByID", "GetNumLootItems", "GetLootSlotLink", "GetRaidRosterInfo", "GetNumGroupMembers",
     "IsInRaid", "C_PartyInfo.CanInvite", "C_PartyInfo.AllowedToDoPartyConversion", "hooksecurefunc",
-    "C_Item.IsItemDataCachedByID", "C_Item.GetItemIconByID", "C_Item.DoesItemExistByID", "UnitIsConnected",
+    "C_Item.IsItemDataCachedByID", "C_Item.GetItemIconByID", "C_Item.DoesItemExistByID", "UnitIsConnected", "IsInGuild",
     "UnitIsVisible", "C_ChatInfo.SendChatMessage", "C_RestrictedActions.IsAddOnRestrictionActive", "C_Item.GetItemQualityColor",
     "RandomRoll", "C_Item.GetItemCount", "C_Item.IsEquippedItem", "GetInstanceInfo", "SetRaidSubgroup",
     "SwapRaidSubgroup",
@@ -112,11 +112,17 @@ local M = GuildSync and GuildSync.RegisterModule({
     "GiveMasterLoot", "GetMasterLootCandidate", "C_PartyInfo.GetLootMethod",
     -- #180: the pull countdown (the game's own) and combat logging in raid instances
     "C_PartyInfo.DoCountdown", "LoggingCombat",
+    -- #295: /gsraids ready starts the game's own ready check
+    "C_PartyInfo.DoReadyCheck",
     -- #187: the inspect's own read (worn items, talent points per group)
     "GetInventoryItemLink", "C_ClassTalents.GetActiveConfigID", "C_Traits.GetConfigInfo",
     "C_Traits.GetGroupDisplayInfoByTreeID", "C_Traits.GetGroupCurrencyInfo",
     -- #186: the promote list and Re-form raid
-    "C_PartyInfo.PromoteToAssistant", "C_PartyInfo.UninviteUnit" } },
+    "C_PartyInfo.PromoteToAssistant", "C_PartyInfo.UninviteUnit",
+    -- #266: raid setup in one click (Setup.lua)
+    "C_PartyInfo.SetLootMethod", "C_PartyInfo.IsLootMethodAvailable", "SetLootThreshold", "GetLootThreshold",
+    -- #267: the raid check's own read (durability, class reagents, this addon's version)
+    "GetInventoryItemDurability", "UnitClass", "C_AddOns.GetAddOnMetadata" } },
   -- The invite batch, the ready check's Options, the roll session's (60), the job card's (61), the keyword invites'
   -- (57) and the wish lists' (58). get reads the SavedVariable directly and writes nothing (it may run before the files
   -- ran); set goes through ns.SetBatch, ns.SetReadyOption, ns.SetSessionOption, ns.SetCardOption, ns.SetInviteOption
@@ -131,7 +137,7 @@ local M = GuildSync and GuildSync.RegisterModule({
         return nil
       end,
       function(v) if ns.SetBatch then ns.SetBatch(v) end end,
-      "How many invites one click on the invite button sends.")
+      "How many invites one click on Invite next sends.")
     local function ready(key)
       local db = GuildSyncRaidsDB
       if type(db) == "table" and db.v == 1 and type(db.ready) == "table" then return db.ready[key] end
@@ -164,10 +170,15 @@ local M = GuildSync and GuildSync.RegisterModule({
     for n = 10, 60, 5 do seconds[#seconds + 1] = { n, tostring(n) } end
     S.Dropdown("rolltime", "Raids: roll time (seconds)", 20, seconds,
       function() return saved("session", "rollTime") end, setSession("rollTime"), "How long a loot roll stays open.")
-    -- session.send is read by three tickets: 60's Start roll, 61's To raid chat and 56's Post groups (ns.SayLine)
+    -- session.send is read by Start roll, To raid chat, Post to raid chat and Say in raid (ns.SayLine)
     S.Checkbox("rollsend", "Raids: chat buttons send their line", false, function() return saved("session", "send") end,
-      setSession("send"), "Start roll, To raid chat and Post groups say their line in raid chat themselves. Off: they"
-        .. " fill the chat box and you press Enter.")
+      setSession("send"), "Start roll, To raid chat, Post to raid chat and Say in raid say their line in raid chat"
+        .. " themselves. Off: they fill the chat box and you press Enter.")
+    -- #256: the award line's channel (LootWindow.lua's awardLine through RR.AwardChannel); roll lines keep theirs
+    S.Dropdown("awardchannel", "Raids: award line channel", "RAID_WARNING", { { "RAID", "Raid" },
+      { "RAID_WARNING", "Raid warning" }, { "GUILD", "Guild" }, { "OFFICER", "Officer" }, { "OFF", "Off" } },
+      function() return saved("session", "awardChannel") end, setSession("awardChannel"),
+      "Where Assign says who got the item. Roll lines stay in raid chat. In a party Raid and Raid warning are party chat.")
     S.Checkbox("rollgive", "Raids: Assign hands the item over", false, function() return saved("session", "give") end,
       setSession("give"), "Assign also hands the item over (master loot only).")
     S.Checkbox("cardoncall", "Raids: open the job card on the leader's call", true,
@@ -183,7 +194,13 @@ local M = GuildSync and GuildSync.RegisterModule({
     S.Checkbox("keyword", "Raids: keyword invites", false, function() return saved("invite", "allowKeyword") end,
       function(v) if ns.SetInviteOption then ns.SetInviteOption("allowKeyword", v) end end,
       "Shows the Keyword switch on a raid tonight. While an officer has switched it on for the night, a whisper with"
-        .. " the keyword gets an invite without a click.")
+        .. " the keyword gets an invite without a click. /gsraids keyword on does this for any guild member, with no"
+        .. " raid.")
+    S.Checkbox("keywordanyone", "Raids: keyword invites from anyone", false,
+      function() return saved("invite", "keywordAnyone") end,
+      function(v) if ns.SetInviteOption then ns.SetInviteOption("keywordAnyone", v) end end,
+      "With /gsraids keyword on (no raid), anyone who whispers a keyword gets an invite, not only a guild member."
+        .. " A raid's own Keyword switch still takes only tonight's list.")
     -- the loot log's two switches (59), the same keys as /gsraids loot listen|history; off until in-game check G2
     local function setLoot(key) return function(v) if ns.SetLootOption then ns.SetLootOption(key, v) end end end
     S.Checkbox("lootlisten", "Raids: record loot from the loot lines", false, function() return saved("loot", "listen") end,
@@ -200,6 +217,21 @@ local M = GuildSync and GuildSync.RegisterModule({
       function(v) if ns.SetCombatLogOption then ns.SetCombatLogOption(v) end end,
       "Combat logging turns on when you enter a raid instance and off when you leave, unless you switched it yourself"
         .. " with /combatlog.")
+    -- #180 part 1 (PullTimer.lua): the raid bar's Pull seconds and Break minutes
+    local function setPullTimer(key)
+      return function(v) if ns.SetPullTimerOption then ns.SetPullTimerOption(key, v) end end
+    end
+    local function list(nums)
+      local out = {}
+      for _, n in ipairs(nums) do out[#out + 1] = { n, tostring(n) } end
+      return out
+    end
+    S.Dropdown("pullsecs", "Raids: Pull countdown (seconds)", 10, list({ 5, 10, 15, 20, 30 }),
+      function() return saved("pullTimer", "pull") end, setPullTimer("pull"),
+      "How long the countdown from the Pull button on the marker bar runs. /gsraids markers shows the bar.")
+    S.Dropdown("breakmin", "Raids: Break length (minutes)", 5, list({ 1, 2, 3, 5, 10, 15, 20, 30 }),
+      function() return saved("pullTimer", "brk") end, setPullTimer("brk"),
+      "How long the break from the Break button on the marker bar runs. /gsraids markers shows the bar.")
   end,
 })
 if not M then return end
@@ -214,14 +246,31 @@ ns.Text = {
   LEADS = "Only the raid leader or an assistant can do this.",          -- in a raid
   LEADS_GROUP = "Only the group's leader or an assistant can do this.", -- in a raid or a party
   LEADS_OFFICER = "Only the raid leader, an assistant or an officer can do this.",
+  LEADER = "Only the group's leader can do this.",                     -- leader only, raid or party (#266 Setup)
   NO_DATA = "No raid data yet: an officer loads it with Load raid data.",
   NO_PULLS = "No pulls recorded for this raid on this character. A pull is recorded when your group pulls a boss.",
   NO_LOOT = "No loot recorded for this raid on this character. Awards from the loot window show here.",
   NO_NOTES = "No notes held yet: Add notes raid starts one.",
   OPEN_SEAT = "open seat",
+  DEMO = "Demo: nothing is sent or saved.",
 }
 -- The one label of the button that invites the next batch (Sign-ups and Tonight).
 function ns.Text.InviteNext(n) return "Invite next " .. tostring(n) end
+
+-- A button's two-line hover hint (MarkerBar.lua, InvitesView.lua), and the hide every hover shares (Signups.lua too).
+function ns.Hint(owner, first, second)
+  local tip = M.Compat.Tooltip()
+  if not tip then return end
+  tip:SetOwner(owner, "ANCHOR_RIGHT")
+  tip:SetText(first)
+  tip:AddLine(second)
+  tip:Show()
+end
+
+function ns.HideHint()
+  local tip = M.Compat.Tooltip()
+  if tip then tip:Hide() end
+end
 
 -- The reads this addon uses, captured once right after the guard (API.md: capture what you need at load).
 ns.Say, ns.Escape, ns.OpenWhisper = GuildSync.Say, GuildSync.Escape, GuildSync.OpenWhisper
@@ -314,6 +363,10 @@ function ns.Slash(rest)
     ns.PullSlash(arg)
   elseif (cmd == "break" or cmd == "timer") and ns.TimerSlash then
     ns.TimerSlash(cmd, arg)
+  elseif cmd == "markers" and ns.MarkerSlash then
+    ns.MarkerSlash(arg)
+  elseif (cmd == "invite" or cmd == "setup" or cmd == "ready" or cmd == "next") and ns.RunSlash then
+    ns.RunSlash(cmd)
   else
     -- loot, roll, sr and keyword are named only while their owner's delegate is there (a word with none prints this
     -- line)
@@ -325,9 +378,14 @@ function ns.Slash(rest)
     end
     if ns.RollSlash then help = help .. "; /gsraids roll opens the loot window" end
     if ns.ReserveSlash then help = help .. "; /gsraids sr lists your reserves" end
-    if ns.KeywordSlash then help = help .. "; /gsraids keyword <word> sets the invite keyword" end
+    if ns.KeywordSlash then
+      help = help .. "; /gsraids keyword <words> sets up to 5 invite keywords; /gsraids keyword on|off invites any"
+        .. " guild member who whispers one"
+    end
     if ns.PullUsage then help = help .. "; " .. ns.PullUsage end
     if ns.TimerUsage then help = help .. "; " .. ns.TimerUsage end
+    if ns.MarkerUsage then help = help .. "; " .. ns.MarkerUsage end
+    if ns.RunUsage then help = help .. "; " .. ns.RunUsage end
     say(help)
   end
 end

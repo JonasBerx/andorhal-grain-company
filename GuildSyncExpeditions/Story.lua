@@ -5,8 +5,9 @@
 --   ns.StoryHeld() -> boolean                          true while the open step waits for the next server day
 --   ns.CampStage() -> 1 | 2 | 3                        ns.ChaptersDone() -> { 1, 2, ... }
 --   ns.ShowAnya(frame)                                 fills frame with the portrait; hides it if the art fails to set
--- Saved: story = { chapter = 1..7, step = 1..4, sentDay = 0..1e7 }; chapter 7 is finished. The advance is the guard
--- against a second payment, so it is written before anything is paid.
+-- Saved: story = { chapter = 1..8, step = 1..4, sentDay = 0..1e7 }; chapter 8 is finished (7 was, before Hillsbrad's
+-- chapter, so such a save now opens that chapter). An older build reads 8 as out of range and starts over at chapter 1.
+-- The advance is the guard against a second payment, so it is written before anything is paid.
 -- ns.Grain, AddGear, AddStack, GrantTitle, GrantChainEpic, Say, Now, StoryRunOut and ns.W are read at call time.
 
 local _, ns = ...
@@ -21,7 +22,6 @@ local DAY_MAX = 1e7
 local FINISHED = #D + 1
 local STEPS = 4
 local CAMP_2, CAMP_3 = 2, 4 -- chapters done
-local SALVAGE_NAME = { [1] = "Rusted salvage", [2] = "Iron salvage" }
 local ANYA = "Interface\\AddOns\\GuildSyncExpeditions\\Art\\anya"
 
 local function whole(v, lo, hi)
@@ -66,7 +66,7 @@ end
 local function paySalvage(salvage, name)
   local added, why = safely(ns.AddStack, "salvage", salvage.tier, salvage.n)
   if not added and why == "full" then
-    safely(ns.Say, ns.W.Name["Company bag"] .. " is full: " .. (name or ns.W.Name[SALVAGE_NAME[salvage.tier]]) .. " is lost.")
+    safely(ns.Say, ns.W.Name["Company bag"] .. " is full: " .. (name or ns.W.Name[ns.GearCore.SCRAP[salvage.tier]]) .. " is lost.")
   end
 end
 

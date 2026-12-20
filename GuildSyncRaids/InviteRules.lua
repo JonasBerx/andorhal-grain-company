@@ -15,12 +15,71 @@ local function noPipes(s) return (string.gsub(tostring(s or ""), "[|%c]", "")) e
 
 local function row(name, key, signup)
   return { name = name, key = key, signup = signup, nosignup = signup == nil or nil,
-    role = signup and signup.role or nil, class = signup and signup.class or nil }
+    role = signup and signup.role or nil, class = signup and signup.class or nil,
+    discord = signup and signup.via and signup.discord or nil, via = signup and signup.via or nil }
 end
 
--- ev, "roster" | "signups", keyOf(name) -> { source, list = { w }, standins = { w } }
-local function Wanted(ev, source, keyOf)
-  local signups = ev.signups or {}
+-- ---------- #292: a Discord-only sign-up resolved to a guild character ----------
+
+-- text holds word as a whole word, case ignored: no letter, digit or non-ASCII byte right before or after it.
+local function wholeWord(text, word)
+  local t, w = string.lower(text), string.lower(word)
+  local from = 1
+  while true do
+    local a, b = string.find(t, w, from, true)
+    if not a then return false end
+    local before, after = string.sub(t, a - 1, a - 1), string.sub(t, b + 1, b + 1)
+    if not string.find(before, "^[%w\128-\255]") and not string.find(after, "^[%w\128-\255]") then return true end
+    from = a + 1
+  end
+end
+
+-- discord, rows ({ [key] = { name, note, officerNote } }), keyOf -> { key, name, how = "same name" | "guild note" } or
+-- nil. The same name as a member (keyOf: case ignored, a realm cut) wins; else exactly one member whose public note, or
+-- officer note when the row has it, holds the Discord name as a whole word; two or more is no match.
+local function Match(discord, rows, keyOf)
+  if type(discord) ~= "string" or type(rows) ~= "table" then return nil end
+  discord = string.match(discord, "^%s*(.-)%s*$")
+  if #discord < 2 then return nil end
+  local k = keyOf(discord)
+  if k and type(rows[k]) == "table" then return { key = k, name = rows[k].name, how = "same name" } end
+  local found, count
+  for key, r in pairs(rows) do
+    if type(r) == "table" then
+      local hit = (type(r.note) == "string" and wholeWord(r.note, discord))
+        or (type(r.officerNote) == "string" and wholeWord(r.officerNote, discord))
+      if hit then
+        count = (count or 0) + 1
+        found = { key = key, name = r.name, how = "guild note" }
+      end
+    end
+  end
+  if count == 1 then return found end
+  return nil
+end
+
+-- signups, resolve(discord) -> { key, name, how } | nil -> the sign-ups with each Discord-only one that resolves made a
+-- character sign-up: a copy with character and key of the member, and via (how) set. The others are the same tables.
+local function Resolved(signups, resolve)
+  if type(resolve) ~= "function" then return signups or {} end
+  local out = {}
+  for i, s in ipairs(signups or {}) do
+    local r = (s.character or "") == "" and type(s.discord) == "string" and s.discord ~= "" and resolve(s.discord) or nil
+    if r then
+      local c = {}
+      for k, v in pairs(s) do c[k] = v end
+      c.character, c.key, c.via = r.name, r.key, r.how
+      out[i] = c
+    else
+      out[i] = s
+    end
+  end
+  return out
+end
+
+-- ev, "roster" | "signups", keyOf(name), resolve(discord) (optional, #292) -> { source, list = { w }, standins = { w } }
+local function Wanted(ev, source, keyOf, resolve)
+  local signups = Resolved(ev.signups, resolve)
   local lineup = ev.lineup
   local groups = type(lineup) == "table" and type(lineup.groups) == "table" and lineup.groups or nil
   local list, standins = {}, {}
@@ -307,11 +366,15 @@ end
 
 local function trim(s) return (string.match(s, "^%s*(.-)%s*$")) end
 
--- The whole text is the keyword: both trimmed, case ignored, plain equality.
-local function KeywordMatch(text, keyword)
-  if type(text) ~= "string" or type(keyword) ~= "string" then return false end
+-- The whole text is one of the keywords (words split by spaces): trimmed, case ignored, plain equality.
+local function KeywordMatch(text, keywords)
+  if type(text) ~= "string" or type(keywords) ~= "string" then return false end
   local t = string.lower(trim(text))
-  return t ~= "" and t == string.lower(trim(keyword))
+  if t == "" then return false end
+  for w in string.gmatch(keywords, "%S+") do
+    if t == string.lower(w) then return true end
+  end
+  return false
 end
 
 local WORD_WHY = "the keyword is 1 to 20 characters, with no space and no |"
@@ -322,6 +385,36 @@ local function KeywordWord(arg)
   local w = trim(arg)
   if #w < 1 or #w > 20 or string.find(w, "[%s%c]") or string.find(w, "|", 1, true) then return nil, WORD_WHY end
   return string.lower(w)
+end
+
+local WORDS_MAX = 5
+local WORDS_WHY = "give 1 to 5 keywords, each 1 to 20 characters, with no |"
+
+-- The keywords as stored: 1 to 5 words split by spaces, each by KeywordWord, a repeat dropped, joined by one space
+-- (a single word is a list of one); "on" and "off" are the slash's switch (#279) and no keywords; else nil and the why.
+local function KeywordWords(arg)
+  if type(arg) ~= "string" then return nil, WORDS_WHY end
+  local out, seen, n = {}, {}, 0
+  for raw in string.gmatch(arg, "%S+") do
+    n = n + 1
+    local w = KeywordWord(raw)
+    if not w or n > WORDS_MAX or w == "on" or w == "off" then return nil, WORDS_WHY end
+    if not seen[w] then
+      seen[w] = true
+      out[#out + 1] = w
+    end
+  end
+  if #out == 0 then return nil, WORDS_WHY end
+  return table.concat(out, " ")
+end
+
+-- The stored keywords for a line: "a", "a" or "b", "a", "b" or "c".
+local function KeywordQuote(keywords)
+  local q = {}
+  if type(keywords) ~= "string" then return "" end
+  for w in string.gmatch(keywords, "%S+") do q[#q + 1] = '"' .. w .. '"' end
+  if #q < 2 then return q[1] or "" end
+  return table.concat(q, ", ", 1, #q - 1) .. " or " .. q[#q]
 end
 
 -- ---------- #186: the promote list and Re-form raid (pure) ----------
@@ -358,6 +451,6 @@ local function ReformStep(s, g)
   return { kind = "invite", names = first }
 end
 
-ns.InviteRules = { Wanted = Wanted, Compare = Compare, Line = Line, AsSignups = AsSignups, MissingText = MissingText,
+ns.InviteRules = { Match = Match, Resolved = Resolved, Wanted = Wanted, Compare = Compare, Line = Line, AsSignups = AsSignups, MissingText = MissingText,
   SortPlan = SortPlan, RESULT_STRINGS = RESULT_STRINGS, MatchResult = MatchResult, KeywordMatch = KeywordMatch,
-  KeywordWord = KeywordWord, PromoteWanted = PromoteWanted, ReformStep = ReformStep, REFORM_MAX = REFORM_MAX }
+  KeywordWord = KeywordWord, KeywordWords = KeywordWords, KeywordQuote = KeywordQuote, PromoteWanted = PromoteWanted, ReformStep = ReformStep, REFORM_MAX = REFORM_MAX }

@@ -1,6 +1,10 @@
 -- GuildSyncExpeditions BookTab.lua: the Book, ns.BookTab (0.19 plan, Seams 8).
 --   BookTab.Build(f, bar)   builds the page inside f; bar is unused and there is no grain display here
 --   BookTab.Refresh(f)      lays out for f's size and refills the open cards; a locked card reads no data
+-- A card follows its region (ns.Regions.IsOpen: Hillsbrad with the granary roof, or demo). It is built locked, with
+-- frame, name and levels only, gains its slots and lines on the first Refresh that finds the region open, and hides
+-- them again while the region is closed (demo turned off). A row of locked cards that would run past the sheet is
+-- hidden (open rows come first in map order).
 -- ns.Regions, ns.BookData, ns.W and the Book reads are taken at call time: ns.W loads after this file.
 
 local _, ns = ...
@@ -15,7 +19,8 @@ local GAP, SUMMARY_H = 6, 18
 local SHEET_Y, BAND, BAND_GAP = 4, 48 / 381, 4
 local INSET, SLOT_GAP, HEAD_Y = 8, 4, -6
 local INK, SUB_INK, LABEL_INK = "2b1a0a", "3b2610", "45200a" -- dark ink on the parchment
-local INK_QUALITY = { [0] = "3a3a3a", [1] = "2b1a0a", [2] = "143c00", [3] = "00306a" } -- item quality on parchment
+-- item quality on parchment
+local INK_QUALITY = { [0] = "3a3a3a", [1] = "2b1a0a", [2] = "143c00", [3] = "00306a", [4] = "4a1070" }
 local LINES = { "setLine", "mapLine", "heldLine", "heldHint", "badge" }
 
 local function rgb(hex)
@@ -113,15 +118,17 @@ local function place(f)
   local list, y = ns.Regions.LIST, TOP
   for i = 1, #list, 2 do
     local last = math.min(i + 1, #list)
-    local rowH = size.locked
+    local rowH, anyOpen = size.locked, false
     for j = i, last do
-      if list[j].open then rowH = size.open end
+      if ns.Regions.IsOpen(list[j].id) then rowH, anyOpen = size.open, true end
     end
+    local fits = anyOpen or y + rowH <= height - SHEET_Y
     for j = i, last do
       local card = ui.cards[list[j].id]
       card.frame:ClearAllPoints()
       card.frame:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + (j - i) * (w + GAP), -y)
       card.frame:SetSize(w, rowH)
+      card.frame:SetShown(fits)
       if card.slots then placeOpen(card, size, w) end
     end
     y = y + rowH + GAP
@@ -165,8 +172,36 @@ local function fillOpen(card, region, ctx)
   return map and 1 or 0
 end
 
+local openParts -- below newSlot; Refresh opens a card, never Build
+
+-- The header and the open parts of a card for its region's state now.
+local function showAs(card, region, open)
+  card.name:SetTextColor(rgb(open and INK or SUB_INK))
+  card.levels:SetTextColor(rgb(open and LABEL_INK or SUB_INK))
+  card.name:ClearAllPoints()
+  card.levels:ClearAllPoints()
+  if open then
+    card.name:SetPoint("TOPLEFT", card.frame, "TOPLEFT", INSET, HEAD_Y)
+    card.levels:SetPoint("TOPRIGHT", card.frame, "TOPRIGHT", -INSET, HEAD_Y)
+    card.levels:SetText("Levels " .. region.lo .. "-" .. region.hi .. ", Open")
+  else
+    card.name:SetPoint("LEFT", card.frame, "LEFT", INSET, 0)
+    card.levels:SetPoint("RIGHT", card.frame, "RIGHT", -INSET, 0)
+    card.levels:SetText("Coming Later")
+  end
+  for _, s in ipairs(card.slots) do s.btn:SetShown(open) end
+  card.relicWords:SetShown(open)
+  for _, key in ipairs(LINES) do card[key]:SetShown(open) end
+end
+
 function BookTab.Refresh(f)
   local ui = f.book
+  for _, region in ipairs(ns.Regions.LIST) do
+    local card = ui.cards[region.id]
+    local open = ns.Regions.IsOpen(region.id)
+    if not card.slots and open then openParts(f, card, region) end
+    if card.slots then showAs(card, region, open) end
+  end
   place(f)
   local book = ns.Collection()
   local ctx = { found = asKeys(book.relics), badges = asKeys(book.badges), held = {},
@@ -176,7 +211,7 @@ function BookTab.Refresh(f)
   end
   local maps, regions = 0, 0
   for _, region in ipairs(ns.Regions.LIST) do
-    if region.open then
+    if ns.Regions.IsOpen(region.id) then
       regions = regions + 1
       maps = maps + fillOpen(ui.cards[region.id], region, ctx)
     end
@@ -220,18 +255,17 @@ end
 
 local function newCard(f, region)
   local card = { frame = newFrame(f) }
-  card.name = label(card.frame, "GameFontBlack", region.open and INK or SUB_INK)
+  card.name = label(card.frame, "GameFontBlack", SUB_INK)
   card.name:SetText(region.name)
-  card.levels = label(card.frame, "GameFontBlackSmall", region.open and LABEL_INK or SUB_INK)
-  if not region.open then
-    card.name:SetPoint("LEFT", card.frame, "LEFT", INSET, 0)
-    card.levels:SetPoint("RIGHT", card.frame, "RIGHT", -INSET, 0)
-    card.levels:SetText("Coming Later")
-    return card
-  end
-  card.name:SetPoint("TOPLEFT", card.frame, "TOPLEFT", INSET, HEAD_Y)
-  card.levels:SetPoint("TOPRIGHT", card.frame, "TOPRIGHT", -INSET, HEAD_Y)
-  card.levels:SetText("Levels " .. region.lo .. "-" .. region.hi .. ", Open")
+  card.levels = label(card.frame, "GameFontBlackSmall", SUB_INK)
+  card.name:SetPoint("LEFT", card.frame, "LEFT", INSET, 0)
+  card.levels:SetPoint("RIGHT", card.frame, "RIGHT", -INSET, 0)
+  card.levels:SetText("Coming Later")
+  return card
+end
+
+-- Once per card, the first time its region is open; Refresh then shows or hides what it builds (showAs).
+openParts = function(f, card, region)
   card.slots = {}
   for _, relic in ipairs(ns.BookData.relics) do
     if relic.region == region.id then card.slots[#card.slots + 1] = newSlot(f, card, relic) end
@@ -239,7 +273,6 @@ local function newCard(f, region)
   card.relicWords = label(card.frame, "GameFontBlack", INK)
   card.relicWords:SetPoint("LEFT", card.slots[#card.slots].btn, "RIGHT", 8, 0)
   for _, key in ipairs(LINES) do card[key] = label(card.frame, "GameFontBlackSmall", INK) end
-  return card
 end
 
 function BookTab.Build(f, bar)

@@ -151,17 +151,26 @@ local function place(f)
     end
   end
   local tabY = TOP - BAND_GAP - TAB_H - 6
+  -- Three tier tabs, Supplies and three quality tabs pass a small window at 88 px each: there they share the width.
+  local count = #ui.tierTabs + 1
+  for _, b in ipairs(ui.qualityTabs) do
+    if b:IsShown() then count = count + 1 end
+  end
+  local tabPitch = math.min(TAB_W + 4, math.floor((width - 2 * PAD) / count))
   for i, b in ipairs(ui.tierTabs) do
     b:ClearAllPoints()
-    b:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + (i - 1) * (TAB_W + 4), -tabY)
+    b:SetWidth(tabPitch - 4)
+    b:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + (i - 1) * tabPitch, -tabY)
   end
   ui.supplyTab:ClearAllPoints()
-  ui.supplyTab:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + #ui.tierTabs * (TAB_W + 4), -tabY)
+  ui.supplyTab:SetWidth(tabPitch - 4)
+  ui.supplyTab:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + #ui.tierTabs * tabPitch, -tabY)
   local right = 0
   for i = #ui.qualityTabs, 1, -1 do
     local b = ui.qualityTabs[i]
     b:ClearAllPoints()
-    b:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD - right * (TAB_W + 4), -tabY)
+    b:SetWidth(tabPitch - 4)
+    b:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD - right * tabPitch, -tabY)
     if b:IsShown() then right = right + 1 end
   end
 end
@@ -251,7 +260,7 @@ function ShopTab.Build(f, bar)
     glow:SetAlpha(0.35)
   end
 
-  for i, key in ipairs({ "T1", "T2" }) do
+  for i, key in ipairs({ "T1", "T2", "T3" }) do
     local b = tab(f, W.Name[key], function() ui.pick, ui.supplyView = i, nil end)
     b:SetPoint("TOPLEFT", f, "TOPLEFT", TAB_X + (i - 1) * (TAB_W + 4), TAB_Y)
     ui.tierTabs[i] = b

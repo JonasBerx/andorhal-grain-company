@@ -4,8 +4,13 @@ if not ns.M then return end
 -- line packing and the one chat line a click may say. No UI here.
 -- A chat payload can be a protected secret value. Every value is read through the hub's Plain first; a secret is never
 -- compared, concatenated, indexed, measured or passed on: the line is counted hidden and dropped.
--- ns.SayLine is called from a button OnClick only, never from an event path. It sends only when the saved setting
--- session.send is true and every chat check is open; otherwise it fills the chat box. In demo it does nothing.
+-- ns.SayLine is called from a button OnClick only, never from an event path, with one named exception: the loot
+-- window's "5 seconds left" line (#260, LootWindow.lua warn), said from the roll's 1 s timer once per round with fill
+-- false. It sends only when the saved setting session.send is true and every chat check is open; otherwise it fills
+-- the chat box, except with fill false (d224: a timer never opens the chat box), which answers nil, "not sent". In
+-- demo it does nothing.
+-- GUILD and OFFICER (#256, the award line) need no group: GUILD needs a guild, OFFICER ns.OfficerCheck() true. With
+-- fill true a refused group, lead, guild or officer check fills the chat box too and answers true, "filled", why.
 
 local M = ns.M
 local Plain = GuildSync.Compat.Plain
@@ -14,7 +19,7 @@ local KIND = { CHAT_MSG_LOOT = "loot", CHAT_MSG_SYSTEM = "system", CHAT_MSG_RAID
   CHAT_MSG_RAID_LEADER = "raid", CHAT_MSG_RAID_WARNING = "raid", CHAT_MSG_PARTY = "party",
   CHAT_MSG_PARTY_LEADER = "party" }
 local KINDS = { "loot", "system", "raid", "party" }
-local PREFIX = { RAID = "/raid ", RAID_WARNING = "/rw ", PARTY = "/p " }
+local PREFIX = { RAID = "/raid ", RAID_WARNING = "/rw ", PARTY = "/p ", GUILD = "/g ", OFFICER = "/o " }
 local CHAT_MAX = 255
 
 local listeners, counts = {}, {}
@@ -174,26 +179,54 @@ local function leads()
   return ok and yes == true
 end
 
--- From a click only. true, "sent" | true, "filled" | nil, why.
-function ns.SayLine(channel, text)
+local function inGuild()
+  return M.Compat.call("IsInGuild") == true
+end
+
+local function officer()
+  local f = ns.OfficerCheck
+  if type(f) ~= "function" then return false end
+  local good, yes = M.Safe(f)
+  return good and yes == true
+end
+
+-- The group, lead, guild or officer check for channel: nil when open, else why.
+local function refused(channel)
+  if channel == "GUILD" then return not inGuild() and "not in a guild" or nil end
+  if channel == "OFFICER" then return not officer() and "not an officer" or nil end
+  local kind = groupKind()
+  if channel == "PARTY" then return kind == nil and "not grouped" or nil end
+  if kind ~= "raid" then return "not in a raid" end
+  if channel == "RAID_WARNING" and not leads() then return "not leader" end
+  return nil
+end
+
+local function fillBox(channel, text)
+  local open = ns.OpenChat
+  return type(open) == "function" and open(PREFIX[channel] .. text) and true or false
+end
+
+-- From a click only (or, with fill false, the loot window's 5 s line and the raid bar's one-minute break line). true, "sent" | true, "filled" | nil, why; with fill
+-- true a refused check answers true, "filled", why (or nil, "no chat box"); with fill false a line not sent now is
+-- dropped: nil, "not sent".
+function ns.SayLine(channel, text, fill)
   if demo() then return nil, "demo" end
   channel = plainString(channel)
   if not channel or not PREFIX[channel] then return nil, "channel" end
   text = plainString(text)
   if not text or text == "" then return nil, "text" end
-  local kind = groupKind()
-  if channel == "PARTY" then
-    if kind == nil then return nil, "not grouped" end
-  else
-    if kind ~= "raid" then return nil, "not in a raid" end
-    if channel == "RAID_WARNING" and not leads() then return nil, "not leader" end
+  local why = refused(channel)
+  if why then
+    if fill == true and fillBox(channel, text) then return true, "filled", why end
+    if fill == true then return nil, "no chat box" end
+    return nil, why
   end
   if sendOn() and lockdownOpen() and M.Compat.call("InCombatLockdown") == false and encounterOpen()
     and #text <= CHAT_MAX and not text:find("[\r\n]")
     and M.Compat.Try("C_ChatInfo.SendChatMessage", text, channel) then
     return true, "sent"
   end
-  local open = ns.OpenChat
-  if type(open) == "function" and open(PREFIX[channel] .. text) then return true, "filled" end
+  if fill == false then return nil, "not sent" end
+  if fillBox(channel, text) then return true, "filled" end
   return nil, "no chat box"
 end

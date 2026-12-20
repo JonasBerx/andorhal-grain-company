@@ -157,13 +157,14 @@ function ns.BreakRelic(id, n)
   return true
 end
 
--- One draw over the set's pieces; a slot the account already has a blue T2 piece for weighs less.
+-- One draw over the set's pieces; a slot the account already has a blue of the set's tier for weighs less.
 local function leanPick(set, r)
   local GD = ns.GearData
+  local tier = GD.Row(set.pieces[1]).tier
   local held = {}
   for _, piece in ipairs(ownedPieces()) do
     local row = GD.Row(piece.row)
-    if row and row.tier == 2 and row.q == 3 then held[row.slot] = true end
+    if row and row.tier == tier and row.q == 3 then held[row.slot] = true end
   end
   local weights, total = {}, 0
   for i, code in ipairs(set.pieces) do

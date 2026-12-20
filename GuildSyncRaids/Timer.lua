@@ -6,7 +6,7 @@ if not ns.M then return end
 -- and say the start as a raid warning through ns.SayLine (the slash is the key press it needs). Every raider with the
 -- addon shows a bar for a T from the raid leader or an assistant (ns.LeadsMyRaid); one timer at a time, a new one
 -- replaces it, a cancel clears it. When the time is up the starter's bar shows Announce end: its click says the end
--- line, so ns.SayLine never runs from a timer. A raider's bar hides 10 s after the end, the starter's 60 s after.
+-- line, so this file never runs ns.SayLine from a timer (PullTimer.lua's one-minute line does, fill false). A raider's bar hides 10 s after the end, the starter's 60 s after.
 -- In /gsync demo the slash shows the bar here and prints the raid warning it would send; nothing is sent.
 -- Exports ns.TimerSlash, ns.TimerUsage, ns.TimerState and ns.TimerFrame (tests), ns.RaidsR.T. Saves nothing.
 
@@ -103,8 +103,9 @@ end
 
 local function say(text) ns.Say("Raids: " .. text) end
 
--- kind "break" | "timer", arg the slash's rest.
-function ns.TimerSlash(kind, arg)
+-- kind "break" | "timer", arg the slash's rest; fill ns.SayLine's third argument (false from the raid bar's Break
+-- button, PullTimer.lua: d224). true only when a timer started here and its T was sent (never in demo).
+function ns.TimerSlash(kind, arg, fill)
   local secs, name = TR.Arg(kind, arg)
   if not secs then return say(ns.TimerUsage) end
   if secs == 0 then name = current and current.name or (kind == "break" and TR.BREAK or "Timer") end
@@ -121,7 +122,8 @@ function ns.TimerSlash(kind, arg)
   local sent, why = ns.SendRaidsR({ t = "T", by = me, at = t, secs = secs, name = secs > 0 and name or "" })
   if not sent then return say("The timer was not sent (" .. tostring(why) .. ").") end
   if secs > 0 then start(name, secs, t, true) else clear() end
-  ns.SayLine("RAID_WARNING", line)
+  ns.SayLine("RAID_WARNING", line, fill)
+  return secs > 0
 end
 
 -- A T heard from another client (the hub drops this client's own): only in a raid, from the raid leader or an

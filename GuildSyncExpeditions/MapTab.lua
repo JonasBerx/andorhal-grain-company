@@ -32,7 +32,6 @@ local RED = "|cffff2020"
 local INK_RED = "|cff9a1010" -- RED on parchment
 local INK_GREEN, INK_BLUE = "|cff143c00", "|cff00306a" -- Uncommon and Rare on parchment
 local WIN_BAND = "succ"
-local SCRAP = { "Rusted salvage", "Iron salvage" } -- by tier
 local BAR_W, BAR_H = 268, 12
 local GEAR_Y, LINE_STEP = -298, 16 -- the page's Gear damaged row; a Deadly row's Killed for good pushes it down one line
 local FINDS_Y = -70 -- the page's finds line, below Gear damaged
@@ -52,9 +51,8 @@ local ORDER = { "hillsbrad", "arathi", "westpl", "eastpl", "tirisfal", "silverpi
 -- wr: the zone sheet's rectangle on the 1002 x 668 layer of map 947, by eye. land and lock: fractions of the sheet.
 local REG = {
   hillsbrad = { map = 1424, wr = { 708.6, 213.2, 73, 48.6 }, land = { 0.08, 0.12, 0.92, 0.88 }, lock = { 0.5, 0.4 },
-    -- The 12 ids below are a synthetic sequence, a stand-in until the real ones are read.
-    -- UNVERIFIED PLACEHOLDER: not read from wago.tools or the client. manual-verify before go-live (BETA-CHECK step 33a, q45); replace all 12.
-    tiles = { 1424001, 1424002, 1424003, 1424004, 1424005, 1424006, 1424007, 1424008, 1424009, 1424010, 1424011, 1424012 } },
+    -- wago.tools build 1.60.1.70532: UiMapXMapArt 1424 -> UiMapArtID 2154, its 12 UiMapArtTile rows in row order (#19).
+    tiles = { 8062833, 8062837, 8062838, 8062839, 8062840, 8062841, 8062842, 8062843, 8062844, 8062834, 8062835, 8062836 } },
   arathi = { map = 1417, wr = { 752.7, 225.3, 82.1, 54.7 }, land = { 0.08, 0.08, 0.95, 0.85 }, lock = { 0.5, 0.47 } },
   westpl = { map = 1422, wr = { 723.4, 145.5, 98, 65.4 }, land = { 0.1, 0.15, 0.9, 0.9 }, lock = { 0.55, 0.35 } },
   eastpl = { map = 1423, wr = { 785.1, 137.8, 91.9, 61.3 }, land = { 0.08, 0.15, 0.9, 0.85 }, lock = { 0.49, 0.5 } },
@@ -441,7 +439,7 @@ local function rewardsLine(who, row, ids)
   end
   parts[#parts + 1] = LC.Grain(row.hours, row.danger, isGreedy(who), talentPct(who, "grain")) .. " grain"
   local salvage = LC.Salvage(row.hours, WIN_BAND, talentPct(who, "salvage"))
-  parts[#parts + 1] = salvage .. " " .. ns.W.Name[SCRAP[LC.Tier(row.level)]]
+  parts[#parts + 1] = salvage .. " " .. ns.W.Name[ns.GearCore.SCRAP[LC.Tier(row.level)]]
   local pieces = stepPieces(row)
   for _, name in ipairs(pieces) do parts[#parts + 1] = name end
   return table.concat(parts, ", "), #pieces > 0
@@ -515,22 +513,12 @@ local function showRowTip(ui, owner, row, hint)
   tip:Show()
 end
 
--- A locked zone's grey line. A zone on the influence ladder (issue 6) names the Games project that opens it, or, once
--- that project is built while the zone's expeditions wait for a later update (issue 19), says so.
-local HELD = { hillsbrad = "The Company holds Hillsbrad. Its expeditions come with a later update." }
-
+-- A locked zone's grey line. A zone on the influence ladder (issue 6) names the Games project that opens it.
 local function lockedLine(id)
   local IC = ns.InfluenceCore
   local need = IC and IC.Need(id)
-  if not need or not HELD[id] then return "Coming later" end
-  if type(ns.Unlocked) == "function" and ns.Unlocked(id) then return HELD[id] end
+  if not need then return "Coming later" end
   return "Opens when the Company finishes: " .. IC.Project(need)
-end
-
--- The Company's banner beside Hillsbrad's lock: the Roof is built and the zone is not open yet. Never in demo.
-local function bannerShown()
-  return not M.Demo() and type(ns.Unlocked) == "function" and ns.Unlocked("hillsbrad") == true
-    and not isOpen("hillsbrad")
 end
 
 local function showZoneTip(ui, owner, id)
@@ -541,7 +529,6 @@ local function showZoneTip(ui, owner, id)
   tip:SetText(info.name)
   if not isOpen(id) then
     tip:AddLine(lockedLine(id), 0.62, 0.62, 0.62)
-    if id == "hillsbrad" and bannerShown() then tip:AddLine("The Company's banner stands at Tarren Mill.", 1, 1, 1) end
   else
     local n = 0
     for _, row in ipairs(ui.rows) do
@@ -722,7 +709,7 @@ local function drawMarks(ui, spots)
     lock:SetShown(not open)
     ui.hits[id]:SetFrameLevel(ui.world:GetFrameLevel() + (open and 2 or 1))
   end
-  ui.heldBanner:SetShown(bannerShown())
+
   putCentre(ui.camp, ui.world, worldPoint(ui, "tirisfal", CAMP[1], CAMP[2]))
   for id, hit in pairs(ui.hits) do
     local land = REG[id].land
@@ -1508,12 +1495,6 @@ function MapTab.Build(f, bar)
     hit:SetScript("OnClick", function() M.Safe(function() if isOpen(id) then zoomTo(ui, id) end end) end)
   end
 
-  -- Hangs off the lock's left side, so it follows the lock on every redraw; drawMarks shows or hides it.
-  ui.heldBanner = ui.world:CreateTexture(nil, "ARTWORK")
-  ui.heldBanner:SetSize(MARK_PX, MARK_PX)
-  ui.heldBanner:SetPoint("RIGHT", ui.locks.hillsbrad, "LEFT", 0, 0)
-  M.Kit.Atlas(ui.heldBanner, "hordewarfrontmapbanner", MARK_FILL)
-  ui.heldBanner:Hide()
 
   local function goCamp()
     M.Safe(function() if ns.GoTo then ns.GoTo("camp") end end)

@@ -241,7 +241,7 @@ function ns.Share(cal)
   local isOfficer, whyNot, text = ns.OfficerCheck()
   if not isOfficer then return nil, whyNot, text end
   local me = ns.MyKey()
-  if ns.DemoData and ns.DemoData() then return nil, "demo: nothing is shared" end
+  if ns.DemoData and ns.DemoData() then return nil, ns.Text.DEMO end
   local t = now()
   local d = db()
   local plan, why, info = Rules.Plan(cal, d.records, t, me)
@@ -283,7 +283,9 @@ end
 -- In demo the view is the made-up calendar (ns.DemoData, Tools.lua); the store is neither read nor written.
 function ns.View()
   local d = ns.DemoData and ns.DemoData()
-  return Rules.View(d and demoRecords(d) or db().records, now(), ns.Key)
+  local view = Rules.View(d and demoRecords(d) or db().records, now(), ns.Key, ns.MadeList and ns.MadeList() or nil)
+  if ns.MergeTyped then ns.MergeTyped(view) end -- #293: this client's typed sign-ups
+  return view
 end
 
 -- The rosters (g keys, ROSTER-FORMAT.md) over a fresh ns.View(); a reader that holds a view uses view.lineupOf.
@@ -343,7 +345,7 @@ local function sharer()
   local isOfficer, _, text = ns.OfficerCheck()
   if not isOfficer then return nil, text end
   local me = ns.MyKey()
-  if ns.DemoData and ns.DemoData() then return nil, "demo: nothing is shared" end
+  if ns.DemoData and ns.DemoData() then return nil, ns.Text.DEMO end
   return me
 end
 
@@ -352,6 +354,11 @@ end
 function ns.PublishRoster(draft, force)
   local me, refused = sharer()
   if not me then return nil, refused end
+  -- a raid made in the game is never sent, and a roster's link carries its id
+  local link = type(draft) == "table" and draft.event ~= nil and tostring(draft.event) or nil
+  for _, ev in ipairs(link and ns.View().events or {}) do
+    if ev.inGame and ev.id == link then return nil, "A roster linked to a raid made in the game is not published. Unlink it first." end
+  end
   local t = now()
   local d = prune(t)
   local good, why = ns.RosterRules.Check(draft, ns.Key)

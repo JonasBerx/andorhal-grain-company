@@ -35,13 +35,21 @@ local TABS = {
 local YOU = { "YouGroup", "YouJobs", "YouReserves", "YouWish" }
 local TAB_H = 32 -- Kit.Tabs' holder height; the plain-button row takes the same room
 -- The Sign-ups tab's own parts on the card, hidden while the Pulls tab is chosen.
-local SIGNUP_PARTS = { "linkLabel", "link", "srLabel", "sr", "share", "strip", "kinds" }
+local SIGNUP_PARTS = { "linkLabel", "link", "madeLine", "delete", "srLabel", "sr", "share", "strip", "kinds" }
 -- The one-line title row of a compact tab: its y and height (the tabs sit 2 under it, so a body starts at 66), and the
 -- room kept at its right for "You" and the short status pill.
 local ROW_Y, ROW_H, PILL_ROOM = 10, 22, 130
 -- The Tonight tab: the height the Ready check keeps when ns.ReadyRoom gives none, and the gap (with a rule in it)
 -- between ticket 57's slot and the Ready check.
 local READY_ROOM, SLOT_GAP = 128, 9
+-- "Edit roster" (#254): in the title row of the Roster and Tonight tabs for an officer, left of the pill's room; a
+-- click opens the roster editor on this raid night's own roster (ns.EditRaidRoster, RosterEdit.lua).
+local EDIT_W, EDIT_TABS = 90, { groups = true, tonight = true }
+-- #296 the run row under the Tonight slot once a raid group is formed: Call next boss, Loot, Pulls (each runs what the
+-- hub already has: /gsraids next, the Loot tab's run window, the Pulls tab). Its height with the gap above it.
+-- A tab too short to hold the strip's smallest form (63, InvitesView's line form) with the row leaves the row out: the
+-- strip keeps priority.
+local RUN_H, STRIP_MIN = 28, 63
 local RUNS = "You run the loot" -- the title row's pill on the Loot tab while ns.RunsLoot(ev) is exactly true
 
 local function tabText(tab, ev)
@@ -173,11 +181,30 @@ function ns.BuildView(card)
   V.rowTitle = ns.Label(body, T.large)
   V.rowTitle:SetWordWrap(false)
   V.rowTitle:Hide()
+  V.editRoster = K.Button(body, "Edit roster", EDIT_W, function(self)
+    M.Safe(function()
+      local ev, fn = rawget(self, "ev"), ns.EditRaidRoster
+      if type(ev) ~= "table" or type(fn) ~= "function" then return end
+      local good, why = fn(ev)
+      if not good and type(why) == "string" then ns.Say("Raids: " .. why) end
+    end)
+  end)
+  V.editRoster:Hide()
   -- the Tonight tab: ticket 57's slot and the rule between it and the Ready check
   V.slot = CreateFrame("Frame", nil, body)
   V.slot:Hide()
   V.slotRule = K.Divider(body)
   if V.slotRule then V.slotRule:Hide() end
+  V.run = {
+    K.Button(body, "Call next boss", 120, function() M.Safe(function() if type(ns.RunSlash) == "function" then ns.RunSlash("next") end end) end),
+    K.Button(body, "Loot", 70, function()
+      M.Safe(function()
+        if type(ns.LootPart) == "function" then ns.LootPart("run") end
+        ns.ShowTab("loot")
+      end)
+    end),
+    K.Button(body, "Pulls", 70, function() M.Safe(ns.ShowTab, "pulls") end) }
+  for _, b in ipairs(V.run) do b:Hide() end
   V.square = body:CreateTexture(nil, "ARTWORK")
   V.square:SetTexture("Interface\\Buttons\\WHITE8x8")
   V.square:SetSize(8, 8)
@@ -190,6 +217,19 @@ function ns.BuildView(card)
   V.linkLabel = ns.Label(body, T.small)
   V.linkLabel:SetText("Raid-Helper")
   V.link = urlBox(body)
+  -- a raid made in the game (#291) shows this line and, for its maker, Delete raid in the place of the Raid-Helper link
+  V.madeLine = ns.Label(body, T.highlightSmall)
+  grey(V.madeLine)
+  V.madeLine:SetWordWrap(false)
+  V.delete = K.Button(body, "Delete raid", 100, function(self)
+    M.Safe(function()
+      local id = rawget(self, "madeId")
+      if not id then return end
+      local good, why = ns.DeleteMadeRaid(id)
+      if not good then ns.Say("Raids: " .. tostring(why)) end
+      M.RefreshPage()
+    end)
+  end)
   V.srLabel = ns.Label(body, T.small)
   V.srLabel:SetText("Soft reserve")
   V.sr = urlBox(body)
@@ -450,7 +490,7 @@ end
 -- of the row less the pill's room; that cap when the client cannot measure), the team square, the team with the time
 -- ("tonight 20:00 to 23:00" on tonight's raid), "You" and the short status pill. No art, no "You tonight" line.
 -- -> the y under it (34).
-local function drawTitleRow(V, ev, W, tonight, says)
+local function drawTitleRow(V, ev, W, tonight, says, edit)
   V.art:Hide()
   V.shade:Hide()
   V.title:Hide()
@@ -471,8 +511,15 @@ local function drawTitleRow(V, ev, W, tonight, says)
   else
     V.square:Hide()
   end
+  local room = PILL_ROOM
+  V.editRoster.ev = edit and ev or nil
+  if edit then
+    at(V.editRoster, -(12 + PILL_ROOM), -ROW_Y, "TOPRIGHT")
+    V.editRoster:Show()
+    room = PILL_ROOM + EDIT_W + 6
+  end
   at(V.team, x, -(ROW_Y + 3))
-  V.team:SetWidth(math.max(1, W - 12 - PILL_ROOM - x))
+  V.team:SetWidth(math.max(1, W - 12 - room - x))
   local when = tonight and ("tonight " .. ns.When("%H:%M", ev.start or 0)) or ns.When("%a %d %b %H:%M", ev.start or 0)
   V.team:SetText(esc(ev.team) .. " \194\183 " .. when .. " to " .. ns.When("%H:%M", ev.finish or ev.start or 0))
   drawPill(V, ev, ROW_Y + 3, true, says)
@@ -485,6 +532,7 @@ end
 -- to that maximum) sizes the slot, and the Ready check starts SLOT_GAP under it with a rule between; any other
 -- answer, a throw or no function hides the slot and the Ready check starts at y. (slot, nil) on every other draw.
 local function drawTonight(card, V, ev, L, y, view)
+  for _, b in ipairs(V.run) do b:Hide() end
   if not ev then
     safe(ns.DrawTonight, V.slot, nil)
     V.slot:Hide()
@@ -495,7 +543,9 @@ local function drawTonight(card, V, ev, L, y, view)
   local IW = L.viewW - 24
   local room = safe(ns.ReadyRoom)
   if type(room) ~= "number" then room = READY_ROOM end
-  local max = math.max(0, L.cardH - 6 - y - room - SLOT_GAP)
+  local room0 = L.cardH - 6 - y - room - SLOT_GAP
+  local formed = safe(ns.GroupKind) == "raid" and room0 - RUN_H >= STRIP_MIN
+  local max = math.max(0, room0 - (formed and RUN_H or 0))
   at(V.slot, 12, -y)
   V.slot:SetSize(IW, math.max(1, max))
   V.slot:Show()
@@ -515,7 +565,28 @@ local function drawTonight(card, V, ev, L, y, view)
     V.slot:Hide()
     if V.slotRule then V.slotRule:Hide() end
   end
+  if formed then
+    local x = 12
+    for _, b in ipairs(V.run) do
+      at(b, x, -top)
+      b:Show()
+      x = x + b:GetWidth() + 6
+    end
+    top = top + RUN_H
+  end
   if ns.DrawReady then ns.DrawReady(card, ev, L, top, view.events) end
+end
+
+-- #296: the page's first open of a session-open lands the maker of tonight's raid, or the leader of the group, on that
+-- raid's Tonight tab (Page.lua calls it once per open); a tab chosen after that is kept.
+function ns.LandTonight()
+  local ev = ns.TonightRaid()
+  if type(ev) ~= "table" then return end
+  local lead = M.Compat.call("UnitIsGroupLeader", "player") == true
+  local made = ev.inGame == true and ev.makerKey ~= nil and ev.makerKey == ns.MyKey()
+  if not (lead or made) then return end
+  local S = ns.PageState
+  S.chosen, S.pasting, S.card, S.tab = ev.key, false, nil, "tonight"
 end
 
 function ns.DrawView(card, ev, view, rows, t, layout)
@@ -525,6 +596,7 @@ function ns.DrawView(card, ev, view, rows, t, layout)
   V.pick:Hide()
   V.nextLine:Hide()
   V.discord:Hide()
+  V.editRoster:Hide()
   if V.art.SetDesaturated then V.art:SetDesaturated(false) end
   V.art:SetVertexColor(ns.WHITE[1], ns.WHITE[2], ns.WHITE[3])
   if not ev then
@@ -559,7 +631,9 @@ function ns.DrawView(card, ev, view, rows, t, layout)
   -- the Loot tab's pill for whoever runs the loot (ticket 60's ns.RunsLoot(ev), exactly true)
   local says = (chosen == "loot" and safe(ns.RunsLoot, ev) == true) and RUNS or nil
   local y
-  if compact then y = drawTitleRow(V, ev, W, on, says) else y = drawBanner(V, ev, W, BH) end
+  local edit = EDIT_TABS[chosen] == true and type(ns.EditRaidRoster) == "function"
+    and (type(ns.MayEditRoster) == "function" and ns.MayEditRoster() or ns.IsOfficer(ns.MyKey())) and true or false
+  if compact then y = drawTitleRow(V, ev, W, on, says, edit) else y = drawBanner(V, ev, W, BH) end
   y = y + drawTabs(V, ev, y, chosen, shown, IW)
   if chosen ~= "signups" then
     -- the sign-up parts hide; the people panel and its bar hide through DrawSignups' own nil path
@@ -579,11 +653,21 @@ function ns.DrawView(card, ev, view, rows, t, layout)
   if ns.DrawPulls then ns.DrawPulls(card, nil) end
   hideDelegates(card)
   at(V.linkLabel, 12, -(y + 6))
+  V.linkLabel:SetText(ev.inGame and "In game" or "Raid-Helper")
+  at(V.madeLine, 84, -(y + 6))
+  V.madeLine:SetWidth(IW - 72 - 108)
+  V.madeLine:SetText("Made by " .. esc(ev.maker) .. ". Only this character has it.")
+  V.madeLine:SetShown(ev.inGame == true)
+  local mine = ev.inGame == true and ev.makerKey == ns.MyKey()
+  V.delete.madeId = mine and ev.id or nil
+  at(V.delete, -12, -(y + 2), "TOPRIGHT")
+  V.delete:SetShown(mine)
   if V.link then
     at(V.link, 84, -y)
     V.link:SetWidth(IW - 72)
     V.link.url = string.format(LINK, esc(ev.id))
     V.link:SetText(V.link.url)
+    V.link:SetShown(not ev.inGame)
   end
   y = drawSr(V, ev, IW, y + 28)
   y = drawStrip(V, ev, IW, y)

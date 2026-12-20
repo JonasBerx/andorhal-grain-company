@@ -81,7 +81,8 @@ end
 local function soundRun(id, r)
   if r.id ~= id or not whole(id, 1, FC.ID_MAX) or not whole(r.fid, 1, FC.ID_MAX) then return nil end
   if not (text(r.rowId) and text(r.region) and text(r.kind)) then return nil end
-  if not (whole(r.hours, 1, 24) and whole(r.level, 1, 10) and whole(r.danger, 1, 4) and whole(r.rest, 1, 8)) then return nil end
+  if not (whole(r.hours, 1, 24) and whole(r.level, 1, ns.FollowerData.MAX_LEVEL) and whole(r.danger, 1, 4)
+    and whole(r.rest, 1, 8)) then return nil end
   if not (whole(r.start, 0, FC.TIME_MAX) and whole(r.ends, 0, FC.TIME_MAX) and whole(r.seed, 1, SEED_MAX)) then return nil end
   local chances = soundChances(r.chances)
   if not chances then return nil end
@@ -136,7 +137,7 @@ local function modsOf(fid, row, ids)
 end
 
 local function chancesOf(fid, row, list)
-  return RC.Chances(ns.PowerOf(fid, row), RC.Need(row.level, row.danger), row.danger, list)
+  return RC.Chances(ns.PowerOf(fid, row), RC.Need(row.level, row.danger, row.region), row.danger, list, row.region)
 end
 
 local function restHours(danger, list)

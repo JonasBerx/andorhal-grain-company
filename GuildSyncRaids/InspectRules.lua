@@ -4,10 +4,12 @@ if not ns.M then return end
 -- Pure rules of the gear and talent inspect (#187): the raids_r kind I text (INSPECT-FORMAT.md), the enchant read
 -- from an item link, the worn slots and the flags (missing enchant, empty slot). Pure: string, table and math only.
 --   ask:    I ~ by ~ at ~ ?
---   report: I ~ by ~ at ~ 1 ~ gear ~ talents
+--   report: I ~ by ~ at ~ 1 ~ gear ~ talents [~ suffixes]
 -- gear: 17 cells joined by "," in SLOTS order; a cell is "" (nothing worn), "?" (not read), "<id>" or
--- "<id>.<enchant>". talents: the points per talent group joined by "/", or "?" (not read). Fields after the last
--- one a reader knows are ignored (a later version may add some); any mode other than "?" or "1" is refused.
+-- "<id>.<enchant>". talents: the points per talent group joined by "/", or "?" (not read). suffixes: 17 cells in the
+-- same order, each the item's random suffix id or empty; sent only when a slot has one and the text stays within
+-- MAXTEXT. Fields after the last one a reader knows are ignored (a later version may add some); any mode other
+-- than "?" or "1" is refused.
 
 local IR = { MAXTEXT = 480, KEYMAX = 48, MAXTABS = 5, FSEP = "~", LSEP = ",", TSEP = "/", ESEP = "." }
 -- The worn slots, shirt (4) and tabard (19) left out.
@@ -18,7 +20,7 @@ local NAMES = { [1] = "Head", [2] = "Neck", [3] = "Shoulder", [5] = "Chest", [6]
 -- The slots a raider is expected to enchant; an empty off hand is never flagged (a two-hander leaves it empty).
 IR.ENCHANTABLE = { [1] = true, [3] = true, [5] = true, [7] = true, [8] = true, [9] = true, [10] = true, [15] = true,
   [16] = true }
-local IDMAX, ENCHMAX = 2147483647, 999999
+local IDMAX, ENCHMAX, SUFFIXMAX = 2147483647, 999999, 99999
 ns.InspectRules = IR
 
 function IR.SlotName(slot) return NAMES[slot] end
@@ -81,7 +83,7 @@ local function readTalents(t)
 end
 
 -- text -> msg ({ t = "I", by, at, ask = true } or { t = "I", by, at, gear = { [slot] = cell }, talents }), or nil.
--- A gear cell is { id, ench? }, false (nothing worn) or nil (not read); talents is nil when not read. key is the wire
+-- A gear cell is { id, ench?, suffix? }, false (nothing worn) or nil (not read); talents is nil when not read. key is the wire
 -- key rule (ns.Key in game).
 function IR.Unpack(text, key)
   if type(text) ~= "string" or #text > IR.MAXTEXT or type(key) ~= "function" then return nil end
@@ -101,25 +103,51 @@ function IR.Unpack(text, key)
   end
   local good, talents = readTalents(f[6])
   if not good then return nil end
+  -- Field 7 only decorates the tooltip: an odd one, or an odd cell, is left out and the report stays.
+  local suffixes = f[7] and split(f[7], IR.LSEP)
+  if suffixes and #suffixes == #IR.SLOTS then
+    for i, slot in ipairs(IR.SLOTS) do
+      if gear[slot] then gear[slot].suffix = number(suffixes[i], 5) end
+    end
+  end
   return { t = "I", by = f[2], at = at, gear = gear, talents = talents }
 end
 
 -- msg -> text, or nil when any field is outside the format (the packed text must unpack again under key).
+-- A suffix as the report carries it (a whole number of 1 to SUFFIXMAX), or nil.
+function IR.Suffix(s)
+  if type(s) == "number" and s >= 1 and s <= SUFFIXMAX and s == math.floor(s) then return s end
+  return nil
+end
+
 function IR.Pack(msg, key)
   if type(msg) ~= "table" or msg.t ~= "I" or type(msg.at) ~= "number" or msg.at ~= math.floor(msg.at) then
     return nil
   end
   local fields = { "I", tostring(msg.by), string.format("%d", msg.at) }
+  local suffixes, any = {}, false
   if msg.ask then
     fields[4] = "?"
   else
     local cells = {}
     local gear = type(msg.gear) == "table" and msg.gear or {}
-    for i, slot in ipairs(IR.SLOTS) do cells[i] = cell(gear[slot]) end
+    for i, slot in ipairs(IR.SLOTS) do
+      cells[i] = cell(gear[slot])
+      local s = type(gear[slot]) == "table" and IR.Suffix(gear[slot].suffix)
+      if s then
+        suffixes[i], any = string.format("%d", s), true
+      else
+        suffixes[i] = ""
+      end
+    end
     fields[4], fields[5] = "1", table.concat(cells, IR.LSEP)
     fields[6] = IR.TalentLine(msg.talents) or "?"
   end
   local text = table.concat(fields, IR.FSEP)
+  if any then
+    local long = text .. IR.FSEP .. table.concat(suffixes, IR.LSEP)
+    if #long <= IR.MAXTEXT then text = long end -- older readers refuse a longer text
+  end
   local back = IR.Unpack(text, key)
   if not back or back.by ~= msg.by then return nil end
   return text

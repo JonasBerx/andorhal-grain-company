@@ -19,16 +19,23 @@ local SB, ROW_H = 22, 14 -- the scrollbar's room on the right; one table row
 local GREEN = C.green
 local CATS = ns.ReadyRules.CATS
 local LABEL = { flask = "Flask", elixir = "Elixirs", food = "Food", world = "World buffs" }
-local HEADS = { "Name", "Flask", "Elixirs", "Food", "World", "Fire res" }
-local COLW = { 44, 50, 40, 44, 50 } -- Flask, Elixirs, Food, World, Fire res; the name column takes the rest
+local HEADS = { "Name", "Flask", "Elixirs", "Food", "World", "Fire res", "Ver", "Dur", "Reag" }
+-- Flask, Elixirs, Food, World, Fire res, then the raid check (#267): addon version, lowest durability, reagents; the
+-- name column takes the rest. The raid check's three columns show only while the name keeps NAMEMIN; in a narrower
+-- pane they go and the row's hover carries them.
+local COLW = { 44, 50, 40, 44, 50, 44, 28, 22 }
+local BUFFCOLS, NAMEMIN = 5, 60
+local RED = C.red
 local NO_ANSWER = "no answer (offline or out of range)"
 local ROLE_WHY = ns.Text.LEADS
 local NOBODY_WHY = "Nobody is missing anything."
+local ASKED = "the raid's addons were asked for their reads again."
+local PARTY_ASK = "the raid's addon reports are asked in a raid only."
 local HOLD_WHY = "You asked a moment ago: wait a few seconds."
 local HOVER = "Hover a cell for the buff names."
 local NOTE = "Sent only at your raid leader's ready check, out of combat, over the guild channel. Nothing shows in chat; it reads your own buffs, no one else's."
 local CHECK_SIDE = "Reads your own buffs again; sends nothing."
-local DEMO_LINE = "demo: nothing happens here (demo data)"
+local DEMO_LINE = ns.Text.DEMO
 local HIDES = { combat = "combat", secret = "the game hides your buffs here" }
 local SCAN_WHY = { combat = "combat", secret = "the game hides auras here" } -- st.scanWhy (#178)
 
@@ -88,6 +95,46 @@ local function askWhy()
   if lastAsk and now() - lastAsk < ns.ReadyRules.ASKHOLD then return HOLD_WHY end
   return nil
 end
+
+-- Ask again, past askWhy: asks, answers the line it shows (nil when asked). A shared sentence (ns.Text) is shown as it
+-- is; a reason word gets the "Not asked" frame. Shared with the /gsraids ready word (ns.RunReady).
+local function askNow()
+  local why = ns.ReadyAsk()
+  if why == nil then lastAsk = now() end
+  if why then why = tostring(why) end
+  return why and (why:find("%.$") and why or ("Not asked: " .. why .. ".")) or nil
+end
+
+-- The game's own ready check (#295), from a leader (or in a raid an assistant) of a raid or party, through the block
+-- guard: the first half of the /gsraids ready line.
+local function startLine()
+  local started = ns.GroupTry("C_PartyInfo.DoReadyCheck")
+  if started == true then return "Ready check started" end
+  if started == false then return "The game's ready check did not start here (start it by hand)" end
+  return "The game blocked " .. started .. " (start the ready check by hand)"
+end
+
+-- Ask again, whole: its refusals (demo, who may, asked a moment ago), then the ask; the line for the bar, nil when it
+-- went out. check (the /gsraids ready word, #295): the game's own ready check goes first, and the line carries both
+-- outcomes. In a party only that check runs, for its leader: the addons' reads are asked in a raid only.
+local function runAsk(check)
+  if demo() then return DEMO_LINE end
+  local kind = check and ns.GroupKind()
+  if check and kind ~= "raid" then
+    if kind ~= "party" then return ns.Text.NO_GROUP end
+    if call("UnitIsGroupLeader", "player") ~= true then return ns.Text.LEADER end
+    return startLine() .. "; " .. PARTY_ASK
+  end
+  local why = askWhy()
+  if why then return why end
+  local start = check and startLine()
+  local line = askNow()
+  if not check then return line end
+  return start .. "; " .. (line or ASKED)
+end
+
+-- /gsraids ready: Ask again plus the game's ready check, in one go.
+function ns.RunReady() return runAsk(true) end
 
 local function chatWhy()
   if demo() then return nil end
@@ -157,6 +204,11 @@ local function rowEnter(self)
         tip:AddLine(LABEL[cat] .. ": " .. (list ~= "" and list or "none"))
       end
     end
+    local m = rawget(self, "marks") -- the raid check, its columns shown or not (#267); rawget: unset is nil
+    if type(m) == "table" then
+      tip:AddLine("Addon: " .. esc(m.ver) .. (m.dur ~= "" and (", durability " .. esc(m.dur)) or "")
+        .. (m.reag ~= "" and (", reagents " .. esc(m.reag)) or ""))
+    end
     tip:Show()
   end)
 end
@@ -192,13 +244,7 @@ local function build(card)
     redraw()
   end)
   V.ask = button(V.lead, "Ask again", 90, askWhy, function()
-    if demo() then V.barText = DEMO_LINE return redraw() end
-    if askWhy() then return end
-    local why = ns.ReadyAsk()
-    if why == nil then lastAsk = now() end
-    -- a shared sentence (ns.Text) is shown as it is; a reason word gets the "Not asked" frame
-    if why then why = tostring(why) end
-    V.barText = why and (why:find("%.$") and why or ("Not asked: " .. why .. ".")) or nil
+    V.barText = runAsk(false)
     redraw()
   end)
   -- the raider's own read
@@ -218,7 +264,7 @@ local function build(card)
   return V
 end
 
--- The i-th table row (made on first use): a frame in the scroll child, its hover, and six cells.
+-- The i-th table row (made on first use): a frame in the scroll child, its hover, and one cell per column.
 local function tableRow(V, i)
   local r = V.rows[i]
   if r then return r end
@@ -227,7 +273,7 @@ local function tableRow(V, i)
   r:SetScript("OnEnter", rowEnter)
   r:SetScript("OnLeave", hideTip)
   r.cells = {}
-  for k = 1, 6 do
+  for k = 1, #HEADS do
     r.cells[k] = label(r)
     r.cells[k]:SetWordWrap(false)
   end
@@ -259,10 +305,21 @@ local function cell(fs, x, w, text, c)
   fs:Show()
 end
 
-local function drawRows(V, st, rows, opts, mark, cw)
+-- The columns' left edges for a table cw wide: xs[1] the name, xs[i + 1] column i; and whether the raid check's
+-- columns fit (#267). Without them xs stops at the buff columns and xs[7] is cw.
+local function columns(cw)
+  local total = 0
+  for _, w in ipairs(COLW) do total = total + w end
+  local n = (cw - total - 4 >= NAMEMIN) and #COLW or BUFFCOLS
   local xs, x = {}, cw
-  for i = #COLW, 1, -1 do x = x - COLW[i]; xs[i + 1] = x end
+  for i = n, 1, -1 do x = x - COLW[i]; xs[i + 1] = x end
   xs[1] = 4
+  if n == BUFFCOLS then xs[BUFFCOLS + 2] = cw end
+  return xs, n > BUFFCOLS
+end
+
+local function drawRows(V, st, rows, opts, mark, cw)
+  local xs, fits = columns(cw)
   for i, row in ipairs(rows) do
     local r = tableRow(V, i)
     at(r, 0, -((i - 1) * ROW_H))
@@ -273,10 +330,19 @@ local function drawRows(V, st, rows, opts, mark, cw)
     cell(r.cells[1], xs[1], xs[2] - xs[1] - 4, esc(row.name), ns.WHITE)
     classColor(r.cells[1], row.name)
     local rep = row.report
+    -- the raid check (#267): grey, red for a mark (ReadyRules.Marks)
+    local m = ns.ReadyRules.Marks(row, st.mine)
+    r.marks = m
+    if fits then
+      cell(r.cells[7], xs[7], COLW[6], esc(m.ver), m.verRed and RED or ns.GREY)
+      cell(r.cells[8], xs[8], COLW[7], esc(m.dur), m.durRed and RED or ns.GREY)
+      cell(r.cells[9], xs[9], COLW[8], esc(m.reag), m.reagRed and RED or ns.GREY)
+    end
+    local wide = xs[7] - xs[2] - 4 -- a line over the buff columns, up to the raid check's
     if row.cannot then
-      cell(r.cells[2], xs[2], cw - xs[2], "cannot read" .. (st.why and (" (" .. esc(st.why) .. ")") or ""), ns.GREY)
+      cell(r.cells[2], xs[2], wide, "cannot read" .. (st.why and (" (" .. esc(st.why) .. ")") or ""), ns.GREY)
     elseif not rep then
-      cell(r.cells[2], xs[2], cw - xs[2], NO_ANSWER, ns.GREY)
+      cell(r.cells[2], xs[2], wide, NO_ANSWER, ns.GREY)
     else
       local function n(cat) return #(type(rep[cat]) == "table" and rep[cat] or {}) end
       -- white when the row has it, orange when it lacks a counted category
@@ -294,7 +360,7 @@ local function drawRows(V, st, rows, opts, mark, cw)
     end
   end
   for i = #rows + 1, #V.rows do V.rows[i]:Hide() end
-  return xs
+  return xs, fits
 end
 
 -- The leader's view in a pane paneH high: the head line with the count line ("n ready, n missing something"), the
@@ -307,7 +373,7 @@ local function drawLeader(V, st, isDemo, IW, barRel)
   local y = 2
   local heard = tonumber(st.heard) or 0
   local hidden = not isDemo and type(st.roster) ~= "table"
-  local lacking, counts = ns.ReadyRules.Lacking(rows, opts)
+  local lacking, counts = ns.ReadyRules.Lacking(rows, opts, st.mine)
   local text
   if not st.checkAt then
     text = "No ready check yet. Start one from the raid frame; the answers show here."
@@ -362,10 +428,14 @@ local function drawLeader(V, st, isDemo, IW, barRel)
     if V.barText then place(V.hover, 4, y, IW - 8, V.barText, ns.GREY) end
     return
   end
-  local xs = drawRows(V, st, lacking, opts, mark, cw)
+  local xs, fits = drawRows(V, st, lacking, opts, mark, cw)
   for i, h in ipairs(V.heads) do
-    at(h, xs[i], -y)
-    h:SetWidth(i == 1 and (xs[2] - xs[1] - 4) or COLW[i - 1])
+    if xs[i] and (fits or i <= BUFFCOLS + 1) then
+      at(h, xs[i], -y)
+      h:SetWidth(i == 1 and (xs[2] - xs[1] - 4) or COLW[i - 1])
+    else
+      h:Hide()
+    end
   end
   y = y + ROW_H + 2
   at(V.rule, 2, -y)
@@ -474,7 +544,7 @@ function ns.ReadyStep()
     local heard = tonumber(st.heard) or 0
     return heard .. (heard == 1 and " report heard" or " reports heard")
   end
-  local _, counts = ns.ReadyRules.Lacking(st.rows or {}, ns.ReadyOptions())
+  local _, counts = ns.ReadyRules.Lacking(st.rows or {}, ns.ReadyOptions(), st.mine)
   return ns.ReadyRules.CountLine(counts)
 end
 

@@ -360,7 +360,8 @@ end
 
 -- A click: shares ev's night (the held night merged with the own records) with the officers. true, line | nil, line.
 function ns.LootShareNight(ev)
-  if M.Demo() == true then return nil, "Demo: nothing is shared." end
+  if M.Demo() == true then return nil, ns.Text.DEMO end
+  if type(ev) == "table" and ev.inGame == true then return nil, "Made in the game: only raids from the calendar can be shared." end
   if call("InCombatLockdown") ~= false then return nil, "Not shared: wait for the end of combat." end
   local isOfficer, _, text = ns.OfficerCheck()
   if not isOfficer then return nil, text end
@@ -396,7 +397,7 @@ function ns.LootShareNight(ev)
     n.gone[key] = nil
     M.Sync.Changed(ID, key, t)
   end
-  return true, "Shared " .. sent .. " drops with the officers."
+  return true, "Shared " .. sent .. (sent == 1 and " drop" or " drops") .. " with the officers."
 end
 
 local ADOPT = { "who", "how", "roll", "why", "others", "gone", "enc", "boss" }

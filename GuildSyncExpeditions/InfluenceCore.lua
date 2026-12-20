@@ -36,11 +36,10 @@ local GROWS = "The Company's influence grows: "
 IC.STEPS = {
   { built = 1, key = "supplies", text = "the Mill", say = GROWS .. "the Mill opens at the camp.", live = true,
     sayKey = "mill" },
-  -- Hillsbrad waits for the follower cap raise (issue 19); its early line is true now. When its expeditions ship, the
-  -- step goes live with its own line and drops early and sayKey.
+  -- Hillsbrad went live with the follower cap raise (issue 19). A client that said the early line (mark
+  -- "hillsbrad-later") hears this one once.
   { built = 2, key = "hillsbrad", text = "Hillsbrad Foothills",
-    say = "The Company's influence reaches Hillsbrad Foothills. Its expeditions come with a later update.", live = false,
-    early = true, sayKey = "hillsbrad-later" },
+    say = GROWS .. "Hillsbrad Foothills opens to the Company's expeditions.", live = true },
   -- The Apothecary, the Tavern and the Arena open camp buildings (CampSoon.lua); the Forge's green gear comes later.
   { built = 3, key = "apothecary", text = "the Apothecary", say = GROWS .. "the Apothecary opens at the camp.",
     live = true },

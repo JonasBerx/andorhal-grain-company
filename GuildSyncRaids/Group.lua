@@ -42,19 +42,21 @@ local function unitKey(unit)
   return ns.Key(name), name
 end
 
-local function newRow(unit, group, online)
+-- class: the class token (GetRaidRosterInfo's fileName; #254), or nil (a party row has none).
+local function newRow(unit, group, online, class)
   local key, name = unitKey(unit)
   if not key then return nil end
   local guid = call("UnitGUID", unit)
   if type(guid) ~= "string" then guid = nil end
-  return { name = name, key = key, unit = unit, guid = guid, group = group, online = online }
+  if type(class) ~= "string" then class = nil end
+  return { name = name, key = key, unit = unit, guid = guid, group = group, online = online, class = class }
 end
 
 -- A fresh list of fresh rows, so a caller may sort it or add fields.
 local function copyList(src)
   local out = { at = src.at, kind = src.kind }
   for i, r in ipairs(src) do
-    out[i] = { name = r.name, key = r.key, unit = r.unit, guid = r.guid, group = r.group, online = r.online }
+    out[i] = { name = r.name, key = r.key, unit = r.unit, guid = r.guid, group = r.group, online = r.online, class = r.class }
   end
   return out
 end
@@ -68,7 +70,7 @@ local function readRaid(list)
     local group = r[4]
     if r[1] and type(group) == "number" and group == math.floor(group) and group >= 1 and group <= 8 then
       local online = r[9] == true or r[9] == 1
-      local row = newRow(RAID[i], group, online)
+      local row = newRow(RAID[i], group, online, r[7]) -- r[7]: fileName (6th value), the class token
       if row then list[#list + 1] = row end
     end
   end
@@ -86,7 +88,7 @@ local function readParty(list)
   end
 end
 
--- { { name, key, unit, guid, group, online }, ..., at, kind }, or nil and why ("no group", "combat", "no api").
+-- { { name, key, unit, guid, group, online, class }, ..., at, kind }, or nil and why ("no group", "combat", "no api").
 -- In combat: a copy of the last good read and "combat" when its kind matches. Every answer is a fresh copy.
 function ns.RaidRoster()
   local kind = ns.GroupKind()

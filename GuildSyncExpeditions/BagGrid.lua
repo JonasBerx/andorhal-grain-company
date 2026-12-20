@@ -29,8 +29,7 @@ local RAIL = 10 -- the scroll column's width
 local SLOT_LABEL = { head = "Head", neck = "Neck", shoulder = "Shoulder", back = "Back", chest = "Chest",
   wrist = "Wrist", hands = "Hands", waist = "Waist", legs = "Legs", feet = "Feet", finger = "Finger",
   trinket = "Trinket", mainhand = "Main Hand", offhand = "Off Hand" }
-local SCRAP = { [1] = "Rusted salvage", [2] = "Iron salvage" }
-local SCRAP_ICON = { [1] = "Interface\\Icons\\INV_Misc_Gear_02", [2] = "Interface\\Icons\\INV_Ingot_Iron" }
+local SCRAP_ICON = { "Interface\\Icons\\INV_Misc_Gear_02", "Interface\\Icons\\INV_Ingot_Iron", "Interface\\Icons\\INV_Ingot_Steel" }
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 -- Every supply the game can hand out. A kind supply (chart, horn, chalk) has no use here: it has a kind, and useLine
@@ -218,7 +217,7 @@ end
 
 local function salvageTip(tip, tier)
   local GC = ns.GearCore
-  tip:SetText(ns.W.Name[SCRAP[tier]], 1, 1, 1)
+  tip:SetText(ns.W.Name[GC.SCRAP[tier]], 1, 1, 1)
   tip:AddLine("Crafting Reagent", 0.4, 0.73, 1)
   local from, nextTier = GC.WearLevel(tier), GC.WearLevel(tier + 1)
   if nextTier then
@@ -229,7 +228,7 @@ local function salvageTip(tip, tier)
 end
 
 local function stackTip(tip, entry)
-  if entry.kind == "salvage" and SCRAP[entry.key] then
+  if entry.kind == "salvage" and ns.GearCore.SCRAP[entry.key] then
     salvageTip(tip, entry.key)
     return
   end

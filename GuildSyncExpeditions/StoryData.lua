@@ -1,8 +1,10 @@
 -- GuildSyncExpeditions StoryData.lua: the storyline "The Andorhal Ledger", ns.StoryData (slice S).
---   ns.StoryData[c] -> { name, region, ending, reward, steps }  6 chapters in order
+--   ns.StoryData[c] -> { name, region, ending, reward, steps }  7 chapters in order
 --   reward: { grain, salvage = { tier, n }, title } or { chain = region }
 --   steps[s] -> { title, text, place, giver, level, hours, danger, kind, gear = { code, ... } or nil (paid only on a step before a chapter's last) }, or { title, text, place, giver, capstone = true }
--- Pure data, no ns.M guard (like Words.lua). The words are Jonas's (d2112): change none of them here.
+-- Pure data, no ns.M guard (like Words.lua). The words of chapters 1-6 are Jonas's (d2112): change none of them here.
+-- Chapter 7 (Hillsbrad, d253) is a draft for the owner to confirm; its row reaches the board only once Hillsbrad
+-- is open.
 -- Levels, hours and danger: economy.md section 3. Rewards: section 8. Danger: 1 Safe, 2 Risky, 3 Dangerous.
 
 local _, ns = ...
@@ -85,5 +87,18 @@ ns.StoryData = {
         text = [[I've spent a long time looking at gates, and the front one at Shadowfang Keep is no use to anybody. The wolves have it. Have our people walk the walls until they find another way in.]] },
       { title = [[Shadowfang Keep (first clear)]], place = "Shadowfang Keep", giver = "Anya", capstone = true,
         text = [[The last of our books went into the keep with Ashgrave, and Arugal's worgen stand between us and the pair of them. Our people know the way in now. I want the man if he's still breathing and the book either way.]] },
+    } },
+  { name = "The Durnholde Account", region = "hillsbrad",
+    ending = [[The cellars are ours again, and so is their copy of the ledger. The Syndicate meant to reach Andorhal before us, with our own book to show them the way. They won't now. Keep the lord's hauberk. He has no more use for it, and you'll want it where we're going.]],
+    reward = { chain = "hillsbrad" },
+    steps = {
+      { title = [[The Long Way Home]], place = "Tarren Mill", giver = "Anya", level = 12, hours = 8, danger = 2, kind = "Scout",
+        text = [[The road to Andorhal runs past Tarren Mill, and the Executor there says Company sacks are being sold in Southshore at Syndicate prices. Nobody gets down that hill until the guild has mended the granary roof and the wagons can be spared. When they can, send someone to read the stamps on those sacks.]] },
+      { title = [[Paid For Twice]], place = "Hillsbrad Fields", giver = "Anya", level = 13, hours = 8, danger = 2, kind = "Raid",
+        text = [[Our stamp, their price. The sacks come to Southshore by cart from a barn on Hillsbrad Fields, and I am not paying twice for my own grain. Have our people take the barn back, and whatever is in it.]] },
+      { title = [[The Cellar Tally]], place = "Durnholde Keep", giver = "Anya", level = 14, hours = 8, danger = 2, kind = "Scout",
+        text = [[The barn kept a tally, and every line of it ends at Durnholde Keep. Ashgrave's last entry sent us to Andorhal, and it seems the Syndicate lords have been reading the same book. Someone quiet should count their gates before we knock.]] },
+      { title = [[Durnholde Keep (first clear)]], place = "Hillsbrad Foothills", giver = "Anya", capstone = true,
+        text = [[The Syndicate lords sit behind Durnholde's walls with our grain in the cellars and a copy of our ledger on the table. Send our best to settle the account, and bring me that copy. I want to know what else it told them about Andorhal.]] },
     } },
 }

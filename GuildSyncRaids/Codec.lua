@@ -13,6 +13,7 @@ ns.Codec = Codec
 local BODY_MAX, MAX_PARTS, RECV_MAX = 2000, 4, 3000
 local DAY, TEAM_DAYS = 86400, 15
 local CAP = { character = 40, discord = 40, team = 32, title = 64, sr = 200 }
+local SEATS_MAX, SEATS_BYTES = 40, 800 -- the pasted plan's seats (an e record's head fields 10 and up)
 local SUFFIX = { "", "b", "c", "d" }
 
 local ROLE = { Tank = "T", Healer = "H", ["Melee DPS"] = "M", ["Ranged DPS"] = "R" }
@@ -119,6 +120,17 @@ local function pack(key, head1, headN, items)
   return out
 end
 
+-- The seats as head fields 10 and up, one per seat, joined by "," (an escaped name never holds one, nor the store's
+-- wire separator "~": esc escapes both). "" for none, and for fields over SEATS_BYTES (the raid is shared without its
+-- groups).
+local function seatsCell(seats)
+  local names = {}
+  for i = 1, math.min(#(seats or {}), SEATS_MAX) do names[i] = esc(seats[i], CAP.character) end
+  while #names > 0 and names[#names] == "" do names[#names] = nil end
+  local out = table.concat(names, ",")
+  return #out <= SEATS_BYTES and out or ""
+end
+
 function Codec.EncodeEvent(ev, gen, at)
   local items = {}
   for _, s in ipairs(ev.signups or {}) do
@@ -135,6 +147,8 @@ function Codec.EncodeEvent(ev, gen, at)
   -- sr: the optional 9th part-1 head field (older peers ignore it). ns.SrUrl (Decode.lua) is looked up at call time.
   local sr = ns.SrUrl and ns.SrUrl(ev.sr)
   local srCell = sr and ("," .. esc(sr, CAP.sr)) or ""
+  local seats = seatsCell(ev.seats)
+  if seats ~= "" then srCell = (srCell == "" and "," or srCell) .. "," .. seats end
   return pack("e" .. tostring(ev.id), function(n)
     return base .. n .. tail .. "," .. esc(ev.team, CAP.team) .. "," .. cell(ev.start) .. "," .. esc(ev.title, CAP.title)
       .. srCell
@@ -259,6 +273,16 @@ function Codec.Decode(body)
     -- h[9] is sr: unescaped with no cap, so ns.SrUrl is the only gate; a refused url is nil, the record kept.
     local sr = h[9] and unesc(h[9])
     rec.sr = sr and ns.SrUrl and ns.SrUrl(sr) or nil
+    -- h[10] and up are the pasted plan's seats, one per field: a bad cell loses the lineup only, the record is kept.
+    if h[10] then
+      local seats = {}
+      for i = 10, math.min(#h, 9 + SEATS_MAX) do
+        seats[i - 9] = text(h[i], CAP.character)
+        if not seats[i - 9] then seats = nil; break end
+      end
+      if seats and table.concat(seats) == "" then seats = nil end
+      rec.seats = seats
+    end
   elseif kind == "L" and #h >= 7 then
     local ok
     rec.team = text(h[6], CAP.team)

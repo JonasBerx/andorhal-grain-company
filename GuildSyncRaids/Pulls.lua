@@ -158,7 +158,8 @@ local USAGE = "/gsraids pull [1-" .. PullRules.MAXCOUNT .. "] starts the pull co
   .. " /gsraids pull cancel stops it"
 ns.PullUsage = USAGE
 
-function ns.PullSlash(arg)
+-- fill: ns.SayLine's third argument (false from the raid bar's Pull button, PullTimer.lua: d224).
+function ns.PullSlash(arg, fill)
   local n = PullRules.CountdownArg(arg)
   if not n then return ns.Say("Raids: " .. USAGE) end
   local line = n > 0 and ("Pull in " .. n) or "Pull cancelled"
@@ -170,5 +171,5 @@ function ns.PullSlash(arg)
   if not tried or started == false then
     return ns.Say("Raids: the game did not start the countdown.")
   end
-  ns.SayLine("RAID_WARNING", line)
+  ns.SayLine("RAID_WARNING", line, fill)
 end

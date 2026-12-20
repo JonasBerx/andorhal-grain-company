@@ -5,7 +5,7 @@ local addonName = ... -- this addon's folder name, matched by the block guard be
 -- Promote.lua: #186 part 1. The promote list: raiders on it are promoted to assistant when they join, while this
 -- character leads the raid (the game lets only the leader promote). The list is saved per character as
 -- GuildSyncRaidsDB.promote = { [key] = name }; in demo it is a memory-only list and nobody is promoted. The rule is
--- InviteRules.PromoteWanted; InvitesView.lua draws the Assistants menu.
+-- InviteRules.PromoteWanted; Setup.lua's right-click menu ticks it (q217).
 -- Also the two pieces InviteReform.lua shares: ns.GroupActionsShut (combat or a boss fight) and ns.GroupGuard (the
 -- game's block report during our own calls). C_PartyInfo.PromoteToAssistant and UninviteUnit carry HasRestrictions,
 -- so neither is called in combat or under the Encounter restriction.
@@ -54,6 +54,15 @@ function ns.GroupGuard(fn)
   if not good then error(err, 0) end
   return blockedBy
 end
+-- One game call through M.Compat.Try under the guard; says nothing. true when the client took it, false when it is
+-- missing, else the name of what the game blocked. Promote.lua and Setup.lua use it.
+function ns.GroupTry(...)
+  local args, n = { ... }, select("#", ...)
+  local ran
+  local blocked = ns.GroupGuard(function() ran = M.Compat.Try(unpack(args, 1, n)) end)
+  if blocked then return blocked end
+  return ran and true or false
+end
 
 -- ---------- the list ----------
 
@@ -81,6 +90,7 @@ local function sorted(set)
 end
 
 function ns.IsPromoted(name) return list()[keyOf(name)] ~= nil end
+function ns.HasPromoteList() return next(list()) ~= nil end
 
 -- Adds name, or removes it when it is on the list. true when added, false when removed; nil, why for no name.
 function ns.TogglePromote(name)
@@ -95,9 +105,10 @@ function ns.TogglePromote(name)
   return true
 end
 
--- The names the Assistants menu offers: tonight's rows (st from ns.InviteState, may be nil), the raid as read out of
--- combat and the list itself, each once, sorted, never this character.
-function ns.PromoteCandidates(st)
+-- The names Setup's Assistants menu offers: tonight's rows (st from ns.InviteState, may be nil), the raid as read out of
+-- combat, the list itself and the names in extra (Setup.lua's guild list; may be nil), each once, sorted, never this
+-- character.
+function ns.PromoteCandidates(st, extra)
   local set, me = {}, ns.MyKey()
   local function add(name)
     if type(name) ~= "string" or name == "" then return end
@@ -111,6 +122,7 @@ function ns.PromoteCandidates(st)
   local rows = ns.RaidRoster()
   for _, r in ipairs(type(rows) == "table" and rows or {}) do add(r.name) end
   for _, name in pairs(list()) do add(name) end
+  for _, name in ipairs(type(extra) == "table" and extra or {}) do add(name) end
   return sorted(set)
 end
 
@@ -118,30 +130,36 @@ end
 
 local tried, missingSaid = {}, false
 
--- Promotes the raiders on the list who are in the raid and plainly neither leader nor assistant, at most once per
--- raider per RETRY seconds. Only while this character leads a raid, out of combat and outside a boss fight; never in
--- demo.
-function ns.PromoteNow()
-  local l = list() -- first: an empty list reads nothing of the group
-  if next(l) == nil or ns.InDemo() then return end
-  if ns.GroupKind() ~= "raid" or call("UnitIsGroupLeader", "player") ~= true or ns.GroupActionsShut() then return end
+-- The raiders on the list who are in the raid and plainly neither leader nor assistant (InviteRules.PromoteWanted),
+-- or nil: an empty list (read first, so it reads nothing of the group), demo, not leading a raid, combat or a boss
+-- fight, or a raid that cannot be read. ns.PromoteNow and Setup.lua's click share it.
+function ns.PromoteTargets()
+  local l = list()
+  if next(l) == nil or ns.InDemo() then return nil end
+  if ns.GroupKind() ~= "raid" or call("UnitIsGroupLeader", "player") ~= true or ns.GroupActionsShut() then return nil end
   local rows, why = ns.RaidRoster()
-  if type(rows) ~= "table" or why ~= nil then return end
+  if type(rows) ~= "table" or why ~= nil then return nil end
   for _, r in ipairs(rows) do
     local lead, assist = call("UnitIsGroupLeader", r.unit), call("UnitIsGroupAssistant", r.unit)
     if lead == true or assist == true then r.ranked = true
     elseif lead == false and assist == false then r.ranked = false end -- anything else stays unknown
   end
+  return ns.InviteRules.PromoteWanted(rows, l, ns.MyKey())
+end
+
+-- Promotes ns.PromoteTargets(), at most once per raider per RETRY seconds, one local line each.
+function ns.PromoteNow()
+  local targets = ns.PromoteTargets()
+  if not targets then return end
   local t = now()
-  for _, r in ipairs(ns.InviteRules.PromoteWanted(rows, l, ns.MyKey())) do
+  for _, r in ipairs(targets) do
     if not (tried[r.key] and t - tried[r.key] < RETRY) then
       tried[r.key] = t
-      local ran
-      local blocked = ns.GroupGuard(function() ran = M.Compat.Try("C_PartyInfo.PromoteToAssistant", r.name) end)
+      local done = ns.GroupTry("C_PartyInfo.PromoteToAssistant", r.name)
       local name = noPipes(r.name)
-      if blocked then
-        say("the game blocked " .. blocked .. ": promote " .. name .. " by hand.")
-      elseif ran then
+      if type(done) == "string" then
+        say("the game blocked " .. done .. ": promote " .. name .. " by hand.")
+      elseif done then
         say("promoted " .. name .. " to assistant (promote list).")
       elseif not missingSaid then
         missingSaid = true

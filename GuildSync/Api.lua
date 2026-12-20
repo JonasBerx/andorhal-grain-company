@@ -1,4 +1,4 @@
--- GuildSync's public API (API 12 adds the officer field, Comm.OfficerCheck and Comm.LastHeard; API 11 adds M.Kit.Menu, the hub's own menu; API 10 adds M.Kit.Tokens, M.Kit.Motion and M.Kit.Button; API 9 adds the purse field, M.Purse, M.Spend, M.Credit and M.Toast; API 8 the search and facts
+-- GuildSync's public API (API 13 adds the note and officerNote fields of Comm.Roster rows; API 12 adds the officer field, Comm.OfficerCheck and Comm.LastHeard; API 11 adds M.Kit.Menu, the hub's own menu; API 10 adds M.Kit.Tokens, M.Kit.Motion and M.Kit.Button; API 9 adds the purse field, M.Purse, M.Spend, M.Credit and M.Toast; API 8 the search and facts
 -- fields, M.Fact, M.FactsChanged and the "facts" hub event; API 7 the member field, M.RefreshMember, Comm.Person,
 -- M.MyCharacters and M.SetLinks; API 6 the kit art; API 5 the pull store, bulk, limit and the menu and book-row kit
 -- pieces; API 4 the officers audience; API 3 M.Kit; API 2 the demo field, M.Demo and the "demo" hub event): the one
@@ -18,7 +18,8 @@ local ADDON, ns = ...
 -- Named expectation edit (run r-20261116-epic-18-p0-p1-kit-gallery-and-api-10-tok): API 10 (Kit Tokens, Motion, Button)
 -- Named expectation edit (run r-20261118-epic-18-p3a-kit-menu-at-api-11-our-menus): API 11 (M.Kit.Menu)
 -- Named expectation edit (issue #142): API 12 (the officer plumbing)
-local API, MIN_API = 12, 1
+-- Named expectation edit (issue #292): API 13 (Comm.Roster rows carry note and officerNote)
+local API, MIN_API = 13, 1
 local MAX_NEEDS = 99 -- a needs above this is a mistake, not a future API (math.huge passes the whole-number check)
 local MAX_ID, MAX_TITLE, MAX_NAMES = 12, 32, 5
 -- /gsync words a module id may not take (Core.lua's slash command)

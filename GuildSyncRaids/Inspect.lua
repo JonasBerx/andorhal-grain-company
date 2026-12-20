@@ -16,7 +16,7 @@ local call, Try = M.Compat.call, M.Compat.Try
 local ASKHOLD, ANSWERHOLD = 10, 30 -- seconds between two asks of this leader, between two answers of this raider
 local PAST, AHEAD = 60, 300 -- an ask is answered only when its time is within now - PAST .. now + AHEAD
 local HELD_WHY = "Asked a moment ago; wait a few seconds."
-local DEMO_WHY = "Demo: nothing is sent."
+local DEMO_WHY = ns.Text.DEMO
 
 local function noDrops() return { bad = 0, raid = 0, roster = 0, old = 0, leader = 0, combat = 0 } end
 -- reports: wire key -> the newest kept report; dropped: what was refused, by reason.
@@ -71,7 +71,7 @@ local function readTalents()
   return points
 end
 
--- The own read: { gear = { [slot] = { id, ench } | false }, talents = { n, ... } | nil }, or nil and why ("demo",
+-- The own read: { gear = { [slot] = { id, ench, suffix } | false }, talents = { n, ... } | nil }, or nil and why ("demo",
 -- "combat"). A slot whose call threw, or whose answer is not an item link, is left out (not read); nothing worn is
 -- false.
 function ns.ReadInspect()
@@ -84,7 +84,10 @@ function ns.ReadInspect()
       gear[slot] = false
     elseif good then
       local id, ench = IR.Enchant(link)
-      if id then gear[slot] = { id = id, ench = ench } end
+      if id then
+        local _, suffix = ns.Items.Id(link)
+        gear[slot] = { id = id, ench = ench, suffix = IR.Suffix(suffix) }
+      end
     end
   end
   return { gear = gear, talents = readTalents() }

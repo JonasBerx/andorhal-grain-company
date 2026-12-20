@@ -15,6 +15,7 @@ ns.Rules = Rules
 local DAY, TEAM_DAYS, MAX_TEAMS, WARN_AGE = 86400, 15, 6, 6 * 3600
 local KINDS = { "primary", "late", "tentative", "bench", "absence" }
 local ROLE_CODE = { Tank = "T", Healer = "H", ["Melee DPS"] = "M", ["Ranged DPS"] = "R" }
+Rules.ROLE_CODE = ROLE_CODE -- the sign-up role to its counts key; Nights.lua (#293 typed sign-ups) counts with it too
 
 local function isX(body) return string.sub(body or "", 1, 2) == "X," end
 local function live(r, now) return r and type(r.body) == "string" and not Codec.Expired(r.body, now) end
@@ -413,7 +414,100 @@ function Rules.PlanDelete(records, base, now)
   return { put = put, gen = gen }
 end
 
-function Rules.View(records, now, keyFn)
+-- The lineup an event's pasted plan groups make, in a held roster's shape (ROSTER-FORMAT.md "What a reader gets"):
+-- seats are by position, 5 to a group, 20 seats or 40. key g<id> is the key a roster of this raid would have; paste
+-- marks it as no held roster. A name twice (by member key) is seated once.
+local function pasteLineup(ev, head, by, keyFn)
+  local seats = head.seats
+  local size = #seats > 20 and 40 or 20
+  local groups, seen = {}, {}
+  for g = 1, size / 5 do groups[g] = { false, false, false, false, false } end
+  for i = 1, math.min(#seats, size) do
+    local name = seats[i]
+    local key = name ~= "" and keyFn(name) or nil
+    if name ~= "" and not (key and seen[key]) then
+      if key then seen[key] = true end
+      groups[math.floor((i - 1) / 5) + 1][(i - 1) % 5 + 1] = { name = name, key = key }
+    end
+  end
+  return { key = "g" .. ev.id, name = ev.title, size = size, when = ev.start, event = ev.id, by = by, at = head.gen,
+    groups = groups, reserve = {}, paste = true }
+end
+
+-- ---------- Raids made in the game (#291): kept in nights[<id>].made_raid on the maker's character, never sent ----------
+
+Rules.MADE_TITLE, Rules.MADE_NAME, Rules.MADE_HOURS, Rules.MADE_BACK = 40, 60, 12, 12 * 3600
+
+local function fits(s, max) return type(s) == "string" and #s <= max end
+
+-- A saved made raid is sound: an id of 1 to 15 digits (a Raid-Helper id has 18 or more), a title of 1 to 40 bytes, a
+-- team of at most 40, a whole start and finish with the finish after the start and within 12 hours of it, and a maker
+-- (key and name) of 1 to 60 bytes.
+function Rules.MadeCheck(id, m)
+  if type(id) ~= "string" or #id > 15 or not string.match(id, "^%d+$") or type(m) ~= "table" then return false end
+  if not (fits(m.title, Rules.MADE_TITLE) and m.title ~= "" and fits(m.team, Rules.MADE_TITLE)) then return false end
+  if not (fits(m.by, Rules.MADE_NAME) and m.by ~= "" and fits(m.name, Rules.MADE_NAME) and m.name ~= "") then return false end
+  local s, f = m.start, m.finish
+  if type(s) ~= "number" or type(f) ~= "number" or s ~= math.floor(s) or f ~= math.floor(f) then return false end
+  return s > 0 and f > s and f - s <= Rules.MADE_HOURS * 3600 and f < 4e9
+end
+
+-- s cut to at most n bytes without splitting a UTF-8 letter.
+function Rules.CutBytes(s, n)
+  if #s <= n then return s end
+  local cut = n
+  while cut > 0 do
+    local b = string.byte(s, cut + 1)
+    if not b or b < 128 or b >= 192 then break end -- the next byte starts a letter: the cut is at an edge
+    cut = cut - 1
+  end
+  return string.sub(s, 1, cut)
+end
+
+-- The form a player filled in { title, team, start, finish }, made at now by the maker (key, name): the record to save,
+-- or nil and the sentence to show.
+function Rules.MadeNew(f, now, key, name)
+  f = type(f) == "table" and f or {}
+  local title = type(f.title) == "string" and (string.match(f.title, "^%s*(.-)%s*$")) or ""
+  if title == "" then return nil, "Give the raid a title." end
+  if #title > Rules.MADE_TITLE then return nil, "The title is at most " .. Rules.MADE_TITLE .. " bytes." end
+  local team = type(f.team) == "string" and f.team or ""
+  if #team > Rules.MADE_TITLE then return nil, "That team name is too long." end
+  local s, e = tonumber(f.start), tonumber(f.finish)
+  if not s or not e or e <= s then return nil, "The raid must end after it starts." end
+  if e - s > Rules.MADE_HOURS * 3600 then return nil, "A raid is " .. Rules.MADE_HOURS .. " hours at most." end
+  if e <= now - Rules.MADE_BACK then return nil, "That time has passed." end
+  local m = { title = title, team = team, start = s, finish = e, by = key, name = name }
+  if not Rules.MadeCheck("1", m) then return nil, "That raid cannot be saved." end
+  return m
+end
+
+-- A new id: the make time and three digits of the maker's key (digits only, shorter than a Raid-Helper id), the time
+-- moved on a second until no id in taken ({ [id] = true }) is the same.
+function Rules.MadeId(now, key, taken)
+  local h = 0
+  for i = 1, #key do h = (h * 31 + string.byte(key, i)) % 1000 end
+  local t = math.floor(now)
+  local id = string.format("%d%03d", t, h)
+  while taken[id] do
+    t = t + 1
+    id = string.format("%d%03d", t, h)
+  end
+  return id
+end
+
+-- The view's event for a made raid: the shape of a pasted one with no sign-ups, in the team's colour while a pasted
+-- team list names it.
+function Rules.MadeEvent(id, m, teams)
+  local team = teams and teams[m.team]
+  return { key = "e" .. id, id = id, team = m.team, title = m.title, start = m.start, finish = m.finish,
+    complete = true, signups = {}, noAnswer = {}, counts = { T = 0, H = 0, M = 0, R = 0 },
+    kinds = { primary = 0, late = 0, tentative = 0, bench = 0, absence = 0 }, colour = team and team.colour or nil,
+    inGame = true, maker = m.name, makerKey = m.by }
+end
+
+-- made: optional list of { id, m } (Nights.lua's ns.MadeList), merged beside the pasted raids by start.
+function Rules.View(records, now, keyFn, madeList)
   local view = { held = Rules.Held(records, now), incomplete = 0, events = {}, teams = {} }
 
   -- Team lists: the newest gen per team name (f1456).
@@ -433,6 +527,7 @@ function Rules.View(records, now, keyFn)
     end
   end
 
+  local pasted = {} -- event id -> the lineup the paste's plan groups make (#303)
   for base, parts in pairs(gather(records, now, "e")) do
     if parts[1] and parts[1].d.title then
       local head = parts[1].d
@@ -462,6 +557,14 @@ function Rules.View(records, now, keyFn)
       end
       if not complete then view.incomplete = view.incomplete + 1 end
       view.events[#view.events + 1] = ev
+      if head.seats then pasted[ev.id] = pasteLineup(ev, head, parts[1].by, keyFn) end
+    end
+  end
+  local listed = {}
+  for _, ev in ipairs(view.events) do listed[ev.id] = true end
+  for _, r in ipairs(madeList or {}) do
+    if not listed[r.id] and Rules.MadeCheck(r.id, r.m) then
+      view.events[#view.events + 1] = Rules.MadeEvent(r.id, r.m, view.teams)
     end
   end
   table.sort(view.events, function(a, b)
@@ -516,7 +619,8 @@ function Rules.View(records, now, keyFn)
   end)
   for _, ev in ipairs(view.events) do
     local l = newest[ev.id]
-    ev.lineup = l and view.lineupOf[l.key]
+    -- a roster linked to the raid wins, even while it is arriving; else the groups the paste carried
+    if l then ev.lineup = view.lineupOf[l.key] else ev.lineup = pasted[ev.id] end
   end
   return view
 end

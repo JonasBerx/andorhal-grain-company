@@ -22,9 +22,8 @@ local SEED_RANGE = 2147483646
 local FINDS_KEPT = 5
 local WRIT_MIN_HOURS = 4
 local WHITE, GREEN, BLUE = 1, 2, 3
-local BLUE_TIER = 2
+local BLUE_FLOOR = 2 -- a plain blue is of the run's tier, but never below tier 2 (#19)
 local WIN = { succ = true, succw = true }
-local SALVAGE_NAME = { [1] = "Rusted salvage", [2] = "Iron salvage" }
 
 local function whole(v, lo, hi)
   return type(v) == "number" and v >= lo and v <= hi and v == math.floor(v)
@@ -142,13 +141,14 @@ end
 
 local function hookSeed(stream) return 1 + math.floor(stream() * SEED_RANGE) end
 
--- The set piece's seed is drawn whether or not the hook exists, so a missing hook moves no later drop.
-local function dropSetPiece(region, stream)
+-- The set piece's seed is drawn whether or not the hook exists, so a missing hook moves no later drop. The second answer
+-- is true for a region with no set (the hook answers "unknown"): the caller drops a plain blue in its place.
+local function dropSetPiece(region, stream, tier)
   local id, why = safely(ns.GrantSetPiece, region, hookSeed(stream))
   local piece = type(id) == "number" and ns.Gear(id)
   if piece then return piece.row end
-  if why == "full" then addSalvage(BLUE_TIER, ns.GearCore.SalvageOf(BLUE), "a set piece") end
-  return nil
+  if why == "full" then addSalvage(tier, ns.GearCore.SalvageOf(BLUE), "a set piece") end
+  return nil, why == "unknown"
 end
 
 -- Calls each(stream) once per drop of this reward, on the reward's own stream. A Finds talent multiplies the trait percent.
@@ -164,18 +164,17 @@ end
 local function payDrops(fid, run, traits)
   local LC = ns.LootCore
   local tier = LC.Tier(run.level)
+  local blueTier = math.max(BLUE_FLOOR, tier)
   local blue = false
   local rolls = RC.Stream(RC.Seed("stat", run.start, run.seed))
   local kind = not run.capstone and run.kind or nil -- no kind rolls even
   eachDrop("white", fid, run, traits, function(stream) dropPlain(WHITE, tier, stream) end)
   eachDrop("green", fid, run, traits, function(stream) dropPlain(GREEN, tier, stream, kind, rolls) end)
   eachDrop("blue", fid, run, traits, function(stream)
-    local code, roll
-    if LC.IsSetBlue(stream) then
-      code = dropSetPiece(run.region, stream)
-    else
-      code, roll = dropPlain(BLUE, BLUE_TIER, stream, kind, rolls)
-    end
+    local code, roll, noSet
+    local setRoll = LC.IsSetBlue(stream)
+    if setRoll then code, noSet = dropSetPiece(run.region, stream, blueTier) end
+    if not setRoll or noSet then code, roll = dropPlain(BLUE, blueTier, stream, kind, rolls) end
     if code then
       addFind(code, fid, run.region)
       blue = true
@@ -224,7 +223,7 @@ function ns.ApplyRewards(fid, run, outcome)
   local salvage = LC.Salvage(run.hours, band, talentPct(ns.TalentPercent, fid, "salvage"))
   if salvage > 0 then
     local tier = LC.Tier(run.level)
-    addSalvage(tier, salvage, ns.W.Name[SALVAGE_NAME[tier]])
+    addSalvage(tier, salvage, ns.W.Name[ns.GearCore.SCRAP[tier]])
   end
 
   if WIN[band] then

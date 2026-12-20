@@ -455,6 +455,15 @@ function R.Mark(seat, ctx)
   return nil
 end
 
+-- The row of ctx.raid (the current raid group: { { name, key, class }, ... }, #254) whose key is key, or nil.
+local function raidRow(key, ctx)
+  if key == nil or type(ctx.raid) ~= "table" then return nil end
+  for _, r in ipairs(ctx.raid) do
+    if type(r) == "table" and r.key == key and type(r.name) == "string" then return r end
+  end
+  return nil
+end
+
 -- The place key sits at in d ({ g, s }, g 0 = the reserve), or nil.
 function R.Find(d, key, keyFn)
   keyFn = keyFn or lower
@@ -471,7 +480,9 @@ function R.Find(d, key, keyFn)
 end
 
 -- person = { name, key }: the guild member of that key (else of that name) is seated under the guild row's own name
--- and class. Anyone R.Eligible refuses is refused here, with the sentence. replace: a taken group seat is not
+-- and class. Anyone R.Eligible refuses is refused here, with the sentence, unless ctx.raid holds them (#254): then
+-- they sit as the guild row has them (a member below the level or of a level not known), else under the raid row's
+-- name and class, out; R.Mark gives the seat its * mark (none while a level is not known). replace: a taken group seat is not
 -- refused; the newcomer takes it and the one who sat there leaves the roster.
 function R.Add(d, person, place, ctx, replace)
   ctx = ctx or {}
@@ -479,7 +490,10 @@ function R.Add(d, person, place, ctx, replace)
   if type(person) ~= "table" or type(person.name) ~= "string" then return nil, NAME_RULE end
   local key = person.key or keyFn(person.name)
   local row, why, known, level = R.Eligible(key, ctx)
-  if not row then return nil, refusal(known and known.name or person.name, why, level) end
+  local raid = not row and why ~= "loading" and raidRow(key, ctx) or nil
+  if not row and not raid then return nil, refusal(known and known.name or person.name, why, level) end
+  local out = raid and why == "guild" or nil -- out: outside the guild (R.Set's class menu)
+  row = row or (out and raid) or known
   local name = row.name
   return apply(d, function(c)
     local seated = false
@@ -502,7 +516,7 @@ function R.Add(d, person, place, ctx, replace)
       if x and not replace then return nil, TAKEN end
       p = { g = place.g, s = place.s }
     end
-    put(c, p, { name = name, class = R.Word(row.class), role = R.FirstRole(name, key, ctx) })
+    put(c, p, { name = name, class = R.Word(row.class), role = R.FirstRole(name, key, ctx), out = out })
     return p
   end, keyFn)
 end
@@ -739,8 +753,10 @@ local function keptName(text)
   return s
 end
 
--- Raid-Helper's "Groups as rows" text into d's groups (an edit, as R.Add): line g fills group g seat by seat, "-"
--- an empty seat, the groups the paste leaves out empty. A name or one of its parts that R.Eligible takes sits as that
+-- Raid-Helper's "Groups as rows" text, or groups typed by hand (#302, #294), into d's groups (an edit, as R.Add): a
+-- line fills a group seat by seat, "-" an empty seat, the groups the text leaves out empty. A line may start with its
+-- group number ("2:" or "Group 2:"); with none it is the group after the line before. A line "bench:" (or "reserve:")
+-- is the reserve: it replaces d's reserve with those names. A name or one of its parts that R.Eligible takes sits as that
 -- guild member (and leaves the reserve); any other name keeps its seat as written, out (R.Mark names why). A name
 -- seated already is left out. Answers the bar's line, or nil and the sentence.
 function R.PasteGroups(d, text, ctx)
@@ -753,17 +769,33 @@ function R.PasteGroups(d, text, ctx)
     lines[#lines + 1] = string.match(line, "^%s*(.-)%s*$")
   end
   while #lines > 0 and lines[#lines] == "" do lines[#lines] = nil end
-  if #lines > 8 then return nil, ROWS_WHY end
-  local rows, named, past = {}, false, false
-  for g, line in ipairs(lines) do
+  local rows, bench, named, past, nextG = {}, nil, false, false, 1
+  for _, line in ipairs(lines) do
+    local label, rest = string.match(line, "^(%a+)%s*:%s*(.*)$")
+    label = label and string.lower(label)
+    local isBench = label == "bench" or label == "reserve"
+    local num
+    if not isBench then
+      line = string.gsub(line, "^[Gg]roup%s+(%d)", "%1")
+      num, rest = string.match(line, "^(%d+)%s*:%s*(.*)$")
+    end
+    local g = num and tonumber(num) or nextG
+    if not isBench and (g < 1 or g > 8 or rows[g]) then return nil, ROWS_WHY end
     local seats = {}
-    for cell in string.gmatch(line .. ", ", "(.-), ") do
+    for cell in string.gmatch((rest or line) .. ", ", "(.-), ") do
       cell = string.match(cell, "^%s*(.-)%s*$")
       seats[#seats + 1] = (cell ~= "-" and cell ~= "") and cell or false
-      if seats[#seats] then named, past = true, past or g > #d.groups end
+      if seats[#seats] then
+        named = true
+        if not isBench then past = past or g > #d.groups end
+      end
     end
-    if #seats > 5 then return nil, ROWS_WHY end
-    rows[g] = seats
+    if isBench then
+      bench = seats
+    else
+      if #seats > 5 then return nil, ROWS_WHY end
+      rows[g], nextG = seats, g + 1
+    end
   end
   if not named then return nil, ROWS_WHY end
   if past then return nil, "This draft has " .. #d.groups .. " groups. Pick a bigger size first." end
@@ -792,24 +824,77 @@ function R.PasteGroups(d, text, ctx)
   end
   return apply(d, function(c)
     c.groups = emptyGroups(c.size)
-    for g = 1, math.min(#rows, #c.groups) do -- a line past the groups holds no name (refused above)
-      local seats = rows[g]
+    for g = 1, #c.groups do -- a line past the groups holds no name (refused above)
+      local seats = rows[g] or {}
       for s = 1, 5 do
         c.groups[g][s] = seats[s] and seatFor(seats[s]) or false
         if c.groups[g][s] then res.seated = res.seated + 1 end
       end
     end
-    for i, x in ipairs(c.reserve) do
-      if seatOk(x) and seen[keyFn(x.name)] then c.reserve[i] = false end
+    if bench then
+      c.reserve = {}
+      for _, cell in ipairs(bench) do
+        local seat = cell and #c.reserve < R.MAX_RESERVE and seatFor(cell)
+        if seat then c.reserve[#c.reserve + 1] = seat end
+      end
+    else
+      for i, x in ipairs(c.reserve) do
+        if seatOk(x) and seen[keyFn(x.name)] then c.reserve[i] = false end
+      end
     end
     close(c)
-    local parts = { "Filled " .. res.seated .. " seats." }
+    local parts = { "Filled " .. res.seated .. (res.seated == 1 and " seat." or " seats.") }
+    if bench then parts[#parts + 1] = "Reserve: " .. #c.reserve .. "." end
     if res.marked == 1 then parts[#parts + 1] = "1 is not a level " .. R.MIN_LEVEL .. " guild member and carries a *." end
     if res.marked > 1 then
       parts[#parts + 1] = res.marked .. " are not level " .. R.MIN_LEVEL .. " guild members and carry a *."
     end
     if res.twice == 1 then parts[#parts + 1] = "1 named twice was left out." end
     if res.twice > 1 then parts[#parts + 1] = res.twice .. " named twice were left out." end
+    return table.concat(parts, " ")
+  end, keyFn)
+end
+
+-- A plain list of names (#254) onto d's reserve, in the order given (an edit, as R.Add). Names split on lines, commas
+-- and spaces. A name R.Eligible takes sits as that guild member; any other name keeps its place as written, out
+-- (R.Mark names why). A name on the draft already, or given twice, is skipped; a full reserve stops the rest. The
+-- groups never change. Answers the bar's line, or nil and the sentence.
+function R.PasteNames(d, text, ctx)
+  if type(d) ~= "table" then return nil, GONE end
+  ctx = ctx or {}
+  if ctx.ready == false then return nil, LOADING end
+  local keyFn = ctx.keyFn or lower
+  local names = {}
+  for word in string.gmatch(tostring(text or ""), "[^%s,]+") do
+    local name = keptName(word)
+    if name ~= "" then names[#names + 1] = name end
+  end
+  if #names == 0 then return nil, "Type or paste at least one name." end
+  local res = { added = 0, marked = 0, already = 0, full = 0 }
+  return apply(d, function(c)
+    for _, name in ipairs(names) do
+      local key = keyFn(name)
+      local row = key and R.Eligible(key, ctx)
+      local seat = row and { name = row.name, class = R.Word(row.class), role = R.FirstRole(row.name, key, ctx) }
+        or { name = name, out = true }
+      if R.Find(c, keyFn(seat.name), keyFn) then
+        res.already = res.already + 1
+      elseif #c.reserve >= R.MAX_RESERVE then
+        res.full = res.full + 1
+      else
+        c.reserve[#c.reserve + 1] = seat
+        res.added = res.added + 1
+        if R.Mark(seat, ctx) then res.marked = res.marked + 1 end
+      end
+    end
+    local parts = { "Added " .. res.added .. " to the reserve." }
+    if res.marked == 1 then parts[#parts + 1] = "1 is not a level " .. R.MIN_LEVEL .. " guild member and carries a *." end
+    if res.marked > 1 then
+      parts[#parts + 1] = res.marked .. " are not level " .. R.MIN_LEVEL .. " guild members and carry a *."
+    end
+    if res.already == 1 then parts[#parts + 1] = "1 was on it already." end
+    if res.already > 1 then parts[#parts + 1] = res.already .. " were on it already." end
+    if res.full > 0 then parts[#parts + 1] = "No room for " .. res.full .. "." end
     return table.concat(parts, " ")
   end, keyFn)
 end
@@ -848,7 +933,8 @@ end
 -- The picker's list: every member R.Eligible passes who is not seated on d, whose name holds the typed text (empty
 -- text: everyone) and whose class is ctx.class (a class word; nil: every class), as
 -- { text, value = { name, key }, name, class = word | nil, role = first role | nil }: the linked raid's sign-ups
--- first, in sign-up order, then the rest by name. With no entry, a sentence when there is one to give: the typed
+-- first, in sign-up order, then the rest by name, then (#254) the people of ctx.raid who are not seated and not offered
+-- as members, by name, with raid = true. With no entry, a sentence when there is one to give: the typed
 -- text is the whole name of someone seated or refused, or a level is not known. Third: info = { classes = the class
 -- words on offer among everyone not seated (whatever the text and the class filter), low = guild members below the
 -- level, unknown = guild members whose level is not known }.
@@ -877,6 +963,19 @@ function R.Matches(text, d, ctx)
       end
     end
   end
+  local extra = {} -- the raid group's people not seated and not offered as members (#254), by name
+  for _, r in ipairs(type(ctx.raid) == "table" and ctx.raid or {}) do
+    local key = type(r) == "table" and type(r.name) == "string" and r.key or nil
+    if key and not seated[key] and not R.Eligible(key, ctx) and not extra[key] then
+      local word = R.Word(r.class)
+      if word then offered[word] = true end
+      if (low == "" or string.find(string.lower(r.name), low, 1, true)) and (ctx.class == nil or word == ctx.class) then
+        extra[key] = r
+        extra[#extra + 1] = r
+      end
+    end
+  end
+  table.sort(extra, function(a, b) return a.name < b.name end)
   for _, w in ipairs(WORDS) do if offered[w] then info.classes[#info.classes + 1] = w end end
   local function add(key, row, s)
     local parts = {}
@@ -902,6 +1001,12 @@ function R.Matches(text, d, ctx)
     return tostring(a.key) < tostring(b.key)
   end)
   for _, x in ipairs(rest) do add(x.key, x.row) end
+  for _, r in ipairs(extra) do
+    local word = R.Word(r.class)
+    entries[#entries + 1] = { text = esc(r.name) .. " (" .. (word and (word .. "; ") or "") .. "in your raid)",
+      value = { name = r.name, key = r.key }, name = r.name, class = word, role = R.FirstRole(r.name, r.key, ctx),
+      raid = true }
+  end
   if #entries > 0 then return entries, nil, info end
   local key = keyFn(typed)
   local row = key and rows[key]

@@ -1,6 +1,7 @@
 -- GuildSyncExpeditions Record.lua: the shared record (0.19 plan, Seams 12; slice I plan, "The body").
 --   ns.Rec.MAX_BODY                      read at call time by Pack
---   ns.Rec.Pack(view) -> body | nil, "field" | "too big"    sends only what 0.20.3 parses
+--   ns.Rec.Pack(view) -> body | nil, "field" | "too big"    sends what 0.20.3 parses, but follower levels to 15 (WIRE.md)
+--   ns.Rec.WIRE_MAX_LEVEL -> 20          the follower level every reader since 0.20.4 parses; MAX_LEVEL stays within it
 --   ns.Rec.Unpack(body) -> view | nil    nil only for a malformed field, against the wider wire bounds; a follower also
 --                                        gets pieces = { [slot] = piece },
 --                                        a piece { row, temper, broken, roll = 1..4 | nil, unknown = true | nil }
@@ -11,7 +12,8 @@
 --   flair = { title, badges, trophies, quests }, collection = { relics, sets, chains, badges } (numbers, bit sets as they
 --   arrived), deadly, runs, finds = { { code, who, day, region } }, officer = { bank, at, hides = { { owner, name } } } }.
 -- Everything a record claims is bounded here, so nothing else has to trust it: Unpack by the wire bounds, Pack also by
--- 0.20.3's. The body holds no escape byte: Pack and Unpack both go through the positive set.
+-- 0.20.3's, but for the follower level, which is sent up to D.MAX_LEVEL within 0.20.4's bound (WIRE.md). The body holds
+-- no escape byte: Pack and Unpack both go through the positive set.
 
 local _, ns = ...
 if not ns.M then return end
@@ -19,7 +21,7 @@ local M = ns.M
 
 local D, FC, GD, BD = ns.FollowerData, ns.FollowerCore, ns.GearData, ns.BookData
 
-local Rec = { MAX_BODY = 1807 }
+local Rec = { MAX_BODY = 1807, WIRE_MAX_LEVEL = 20 }
 ns.Rec = Rec
 
 local NOT_ALLOWED = "[^%w %^!%.%+%-\128-\255]"
@@ -28,8 +30,8 @@ local RECORD_TOP = 5000000
 local DAY_TOP, AT_TOP = 999999, 9999999999
 local BITS_TOP = 4294967295
 local MAX_FOLLOWERS, MAX_FINDS, MAX_HIDES = 5, 5, 10
--- Unpack takes the wire bounds; Pack sends only what 0.20.3 parses.
-local WIRE_MAX_LEVEL, WIRE_MAX_LIST, WIRE_MAX_QUESTS = 20, 32, 99
+-- Unpack takes the wire bounds; Pack sends only what 0.20.3 parses, but follower levels up to D.MAX_LEVEL (WIRE.md).
+local WIRE_MAX_LEVEL, WIRE_MAX_LIST, WIRE_MAX_QUESTS = Rec.WIRE_MAX_LEVEL, 32, 99
 local SEND_MAX_LIST, SEND_MAX_QUESTS, SEND_MAX_BODY = 16, 16, 1711 -- 0.20.3's parse caps and MAX_BODY
 local KEY_MAX = 50
 local GEAR_LEN = 48
@@ -264,8 +266,9 @@ local function build(v)
     v.deadly, v.runs, packFinds(v.finds), packOfficer(v.officer) }, "^")
 end
 
--- 0.20.3's bounds on the parsed view, so a 0.20.3 reader takes what we send. A change that widens what the gear field
--- parses must add its 0.20.3 bound here in the same commit. SEND_MAX_BODY is a backstop: these bounds stay under it.
+-- 0.20.3's bounds on the parsed view, so a 0.20.3 reader takes what we send; the follower level alone is sent up to
+-- D.MAX_LEVEL, which every reader since 0.20.4 takes (WIRE.md). A change that widens what the gear field parses must add
+-- its 0.20.3 bound here in the same commit. SEND_MAX_BODY is a backstop: these bounds stay under it.
 local function sendable(v)
   for _, f in ipairs(v.followers) do
     if f.level > D.MAX_LEVEL then return false end

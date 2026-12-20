@@ -338,7 +338,7 @@ local SHOWN = 3 -- wanter lines at most; the rest are counted on the title line 
 local SLOT_HINT = "Click a drop, or shift-click an item here, to see who wants it."
 local SAY_MAX = 255 - #"/raid " -- the chat line, so the filled text with "/raid " fits 255 bytes
 local ANSWER = { sent = "Sent to raid chat.", filled = "In your chat box: press Enter to send.",
-  ["not in a raid"] = ns.Text.NO_RAID, demo = "Demo: nothing is said." }
+  ["not in a raid"] = ns.Text.NO_RAID, demo = ns.Text.DEMO }
 
 local function hideSlot(s)
   s.input:Hide()
@@ -501,7 +501,7 @@ function ns.DrawWants(box, ev, pick)
   local name = itemOf(id)
   s.cur = { id = id, name = name, rows = rows, link = boxId and R.WholeLink(boxText) or nil }
   if s.answer and s.answer.id ~= id then s.answer = nil end
-  s.title:SetText("Who wants " .. name .. (n > SHOWN and (" (and " .. (n - SHOWN) .. " more want it)") or ""))
+  s.title:SetText("Who wants " .. name .. (n > SHOWN and (" (and " .. (n - SHOWN) .. (n - SHOWN == 1 and " more wants it)" or " more want it)")) or ""))
   s.title:Show()
   s.nobody:SetShown(n == 0)
   local lines = math.max(1, math.min(n, SHOWN))
